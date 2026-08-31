@@ -14,8 +14,14 @@ public class BattleController : ControllerBase
 
     private static JsonElement LoadChart()
     {
-        var path = Path.Combine(Directory.GetCurrentDirectory(), "typechart.json");
-        return JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement.Clone();
+        // 兼容 dotnet run（CWD=项目目录）与发布/测试进程（CWD≠程序目录）
+        foreach (var dir in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            var path = Path.Combine(dir, "typechart.json");
+            if (System.IO.File.Exists(path))
+                return JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement.Clone();
+        }
+        throw new FileNotFoundException("typechart.json 未找到（CWD 与程序目录均不存在）");
     }
 
     // ---------- 名称搜索 ----------

@@ -4,7 +4,9 @@ using PokemonDex.Core;
 using PokemonDex.Core.Data;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.UseUrls("http://localhost:5000");
+// Testing 环境下由 WebApplicationFactory 接管服务器，不绑定端口
+if (!builder.Environment.IsEnvironment("Testing"))
+    builder.WebHost.UseUrls("http://localhost:5000");
 
 builder.Services.AddControllers();
 builder.Services.AddDirectoryBrowser();
@@ -109,3 +111,6 @@ else
 }
 
 app.Run();
+
+// 供 WebApplicationFactory<Program>（集成测试）引用
+public partial class Program { }

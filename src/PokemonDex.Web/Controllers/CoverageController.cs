@@ -38,7 +38,14 @@ public class CoverageController : ControllerBase
     static void LoadChart()
     {
         if (_chart != null) return;
-        var path = Path.Combine(Directory.GetCurrentDirectory(), "typechart.json");
+        // 兼容 dotnet run（CWD=项目目录）与发布/测试进程（CWD≠程序目录）
+        string path = "";
+        foreach (var dir in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            var candidate = Path.Combine(dir, "typechart.json");
+            if (System.IO.File.Exists(candidate)) { path = candidate; break; }
+        }
+        if (path == "") throw new FileNotFoundException("typechart.json 未找到（CWD 与程序目录均不存在）");
         var root = JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement;
         _chart = new Dictionary<string, Dictionary<string, double>>();
         var zh = root.GetProperty("zh");
@@ -126,7 +133,8 @@ public class CoverageController : ControllerBase
         using var conn = Open();
 
         // 攻击方信息
-        var (atkName, atkTypes, atkBase) = LoadMon(conn, req.AttackerNo);
+        var (atkName, atkTypes, atkBase0) = LoadMon(conn, req.AttackerNo);
+        var atkBase = (atkBase0.atk, atkBase0.spa);
         if (atkName == null) return Ok(new { targets = Array.Empty<object>(), note = "攻击方不存在" });
         if (req.AttackerForm > 0)
         {
@@ -273,13 +281,258 @@ public class CoverageController : ControllerBase
         return m;
     }
 
-    (string?, string, (int atk, int spa)) LoadMon(SqliteConnection conn, int no)
+    (string?, string, (int atk, int spa, int spe)) LoadMon(SqliteConnection conn, int no)
     {
         using var c = conn.CreateCommand();
-        c.CommandText = "SELECT name_zh, types, attack, sp_attack FROM pokemon WHERE national_no=@no";
+        c.CommandText = "SELECT name_zh, types, attack, sp_attack, speed FROM pokemon WHERE national_no=@no";
         c.Parameters.AddWithValue("@no", no);
         using var r = c.ExecuteReader();
-        if (!r.Read()) return (null, "", (0, 0));
-        return (r.GetString(0), r.GetString(1), (r.GetInt32(2), r.GetInt32(3)));
+        if (!r.Read()) return (null, "", (0, 0, 0));
+        return (r.GetString(0), r.GetString(1), (r.GetInt32(2), r.GetInt32(3), r.GetInt32(4)));
     }
+    public class DuelRequest
+    {
+        public int AttackerNo { get; set; }
+        public int AttackerForm { get; set; } = 0;
+        public List<int?> MoveNos { get; set; } = new();
+        public int Level { get; set; } = 50;
+        public string AtkPreset { get; set; } = "max";
+        public string DefPreset { get; set; } = "bulky";
+        public string? Weather { get; set; }
+        public int AtkBoost { get; set; } = 0;
+    }
+
+    record DuelTarget(int No, string NameZh, string Types, bool Win, int Turns, double MyHpPct, double OppHpPct, string BestMove);
+
+    [HttpPost("coverage-duel")]
+    public IActionResult CoverageDuel([FromBody] DuelRequest req)
+    {
+        LoadChart();
+        var L = req.Level <= 0 ? 50 : req.Level;
+        using var conn = Open();
+        var (atkName, atkTypesRaw, ab) = LoadMon(conn, req.AttackerNo);
+        if (atkName == null) return Ok(new { targets = Array.Empty<object>(), note = "攻击方不存在" });
+        var atkTypes = atkTypesRaw;
+        // 形态覆盖属性/种族
+        if (req.AttackerForm > 0)
+        {
+            using var cf = conn.CreateCommand();
+            cf.CommandText = "SELECT detail_json FROM pokemon WHERE national_no=@no";
+            cf.Parameters.AddWithValue("@no", req.AttackerNo);
+            var dj = cf.ExecuteScalar()?.ToString();
+            if (dj != null)
+            {
+                try
+                {
+                    var d = JsonDocument.Parse(dj).RootElement;
+                    if (d.TryGetProperty("Forms", out var fms) && req.AttackerForm < fms.GetArrayLength())
+                    {
+                        var f = fms[req.AttackerForm];
+                        atkName = atkName + " " + (f.TryGetProperty("Name", out var fn) ? fn.GetString() : "");
+                        atkTypes = string.Join(",", f.GetProperty("Types").EnumerateArray().Select(x => x.GetString()));
+                        if (f.TryGetProperty("Stats", out var f9s))
+                        {
+                            int G(string k) => f9s.TryGetProperty(k, out var v) ? v.GetInt32() : 0;
+                            ab = (G("attack"), G("sp_attack"), G("speed"));
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        // 攻击方招式
+        var moveMap = LoadLearnset(conn, req.AttackerNo);
+        var moves = req.MoveNos.Where(x => x.HasValue && moveMap.ContainsKey(x.Value)).Select(x => moveMap[x.Value]).ToList();
+        if (moves.Count == 0) moves = moveMap.Values.OrderByDescending(m => m.Power).Take(4).ToList();
+        if (moves.Count == 0) return Ok(new { targets = Array.Empty<object>(), note = "无输出招式" });
+
+        var champ = Champions();
+        var targets = new List<DuelTarget>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT national_no, name_zh, types, hp, attack, defense, sp_attack, sp_defense, speed FROM pokemon";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                int no = r.GetInt32(0);
+                if (champ.Count > 0 && !champ.Contains(no)) continue;
+                if (no == req.AttackerNo) continue;
+                string types = r.GetString(2);
+                int hpB = r.GetInt32(3), atkB = r.GetInt32(4), defB = r.GetInt32(5), spaB = r.GetInt32(6), spdB = r.GetInt32(7), speB = r.GetInt32(8);
+                // 防守方默认配置
+                int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
+                int dDef = Stat(defB, L, req.DefPreset, "def", 1.0);
+                int dSpd = Stat(spdB, L, req.DefPreset, "spd", 1.0);
+                int dAtk = Stat(atkB, L, req.DefPreset, "atk", 1.0);
+                int dSpa = Stat(spaB, L, req.DefPreset, "spa", 1.0);
+                int dSpe = Stat(speB, L, req.DefPreset, "speed", 1.0);
+                // 攻击方
+                int myHp = (int)((2.0 * HpOf(conn, req.AttackerNo) + 31 + (req.AtkPreset == "none" ? 0 : 63)) * L / 100.0) + L + 10;
+                int mySpe = Stat(ab.spe, L, "none", "speed", 1.0);
+                // 防守方招式（op.gg 常用，找不到就通用电光一闪/破坏光线）
+                var dMoves = DefenderMoves(conn, no, atkTypes);
+                // 模拟
+                int myDef = Stat(DefOf(conn, req.AttackerNo), L, "none", "def", 1.0);
+                int mySpd = Stat(SpdOf(conn, req.AttackerNo), L, "none", "spd", 1.0);
+                int myAtk = Stat(ab.atk, L, req.AtkPreset, "atk", 1.1);
+                int mySpa = Stat(ab.spa, L, req.AtkPreset, "spa", 1.1);
+                var (win, turns, myPct, bestMove) = Simulate(atkTypes, moves, myHp, mySpe, myDef, mySpd, myAtk, mySpa, dAtk, dSpa, dDef, dSpd, hp, dSpe, dMoves, types, req.Weather, L, req.AtkPreset, req.DefPreset);
+                targets.Add(new DuelTarget(no, r.GetString(1), types, win, turns, myPct, 0, bestMove));
+            }
+        }
+        var sorted = targets.OrderByDescending(x => x.Win).ThenBy(x => x.Turns).ToList();
+        return Ok(new
+        {
+            attacker = atkName,
+            total = sorted.Count,
+            winCount = sorted.Count(x => x.Win),
+            targets = sorted.Select(x => new { x.No, x.NameZh, x.Types, x.Win, x.Turns, x.MyHpPct, x.BestMove })
+        });
+    }
+
+    Dictionary<int, MoveInfo> LoadLearnset(SqliteConnection conn, int no)
+    {
+        var map = new Dictionary<int, MoveInfo>();
+        using var c = conn.CreateCommand();
+        c.CommandText = "SELECT detail_json FROM pokemon WHERE national_no=@no";
+        c.Parameters.AddWithValue("@no", no);
+        var dj = c.ExecuteScalar()?.ToString();
+        if (dj == null) return map;
+        try
+        {
+            var d = JsonDocument.Parse(dj).RootElement;
+            foreach (var key in new[] { "LearnableMoves", "MachineMoves", "EggMoves" })
+                if (d.TryGetProperty(key, out var arr))
+                    foreach (var m in arr.EnumerateArray())
+                    {
+                        int mno = m.TryGetProperty("MoveNo", out var mn) ? mn.GetInt32() : 0;
+                        int pw = 0;
+                        if (m.TryGetProperty("Power", out var pw2) && int.TryParse(pw2.GetString(), out var pv)) pw = pv;
+                        if (mno > 0 && pw > 0 && !map.ContainsKey(mno))
+                            map[mno] = new MoveInfo(mno, m.GetProperty("Name").GetString()!, m.TryGetProperty("Type", out var tp) ? tp.GetString()! : "一般", m.TryGetProperty("Category", out var ct) ? ct.GetString()! : "物理", pw);
+                    }
+        }
+        catch { }
+        return map;
+    }
+
+    static int HpOf(SqliteConnection conn, int no)
+    {
+        using var c = conn.CreateCommand();
+        c.CommandText = "SELECT hp FROM pokemon WHERE national_no=@no";
+        c.Parameters.AddWithValue("@no", no);
+        var o = c.ExecuteScalar();
+        return o == null ? 50 : Convert.ToInt32(o);
+    }
+
+    // 防守方常用招式：op.gg usage 里的 top 招式名 → moves 表查编号/威力/类型/分类
+    List<MoveInfo> DefenderMoves(SqliteConnection conn, int defNo, string atkTypes)
+    {
+        var list = new List<MoveInfo>();
+        try
+        {
+            var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "opgg_usage_by_no.json");
+            if (System.IO.File.Exists(path))
+            {
+                var all = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(System.IO.File.ReadAllText(path));
+                if (all!.TryGetValue(defNo.ToString(), out var e) && e.TryGetProperty("moves", out var mv))
+                {
+                    foreach (var m in mv.EnumerateArray().Take(4))
+                    {
+                        var mname = m.GetProperty("name").GetString();
+                        using var c = conn.CreateCommand();
+                        c.CommandText = "SELECT move_no, name_zh, type, category, power FROM moves WHERE name_zh=@n LIMIT 1";
+                        c.Parameters.AddWithValue("@n", mname);
+                        using var r = c.ExecuteReader();
+                        if (r.Read() && int.TryParse(r.IsDBNull(4) ? null : r.GetString(4), out var pw) && pw > 0)
+                            list.Add(new MoveInfo(r.GetInt32(0), r.GetString(1), r.GetString(2), r.GetString(3), pw));
+                    }
+                }
+            }
+        }
+        catch { }
+        if (list.Count == 0)
+            list.Add(new MoveInfo(0, "撞击", "一般", "物理", 40));
+        return list;
+    }
+
+    // 1v1 回合制模拟：双方每回合选期望伤害最高的招式；速度决定先手
+    (bool win, int turns, double myPct, string bestMove) Simulate(
+        string atkTypes, List<MoveInfo> myMoves, int myMaxHp, int mySpe, int myDef, int mySpd, int myAtk, int mySpa,
+        int dAtk, int dSpa, int dDef, int dSpd, int dMaxHp, int dSpe, List<MoveInfo> dMoves, string dTypes,
+        string? weather, int L, string atkPreset, string defPreset)
+    {
+        double AvgRand = 0.925;
+        double AtkExp(MoveInfo mv)
+        {
+            bool phys = mv.Category == "物理";
+            int A = Stat(phys ? myAtk : mySpa, L, atkPreset, phys ? "atk" : "spa", 1.1);
+            int D = phys ? dDef : dSpd;
+            double eff = Effectiveness(mv.Type, dTypes);
+            if (eff == 0) return 0;
+            double stab = atkTypes.Contains(mv.Type) ? 1.5 : 1.0;
+            double w = mv.Type switch { "火" when weather == "sun" => 1.5, "水" when weather == "sun" => 0.5, "水" when weather == "rain" => 1.5, "火" when weather == "rain" => 0.5, _ => 1.0 };
+            double baseDmg = Math.Floor(Math.Floor(22.0 * mv.Power * A / D) / 50.0) + 2;
+            return baseDmg * stab * eff * w * AvgRand;
+        }
+        double DefExp(MoveInfo mv)
+        {
+            bool phys = mv.Category == "物理";
+            int A = Stat(phys ? dAtk : dSpa, L, defPreset, phys ? "atk" : "spa", 1.0);
+            int D = phys ? myDef : mySpd;
+            double eff = Effectiveness(mv.Type, atkTypes);
+            if (eff == 0) return 0;
+            double stab = dTypes.Contains(mv.Type) ? 1.5 : 1.0;
+            double baseDmg = Math.Floor(Math.Floor(22.0 * mv.Power * A / D) / 50.0) + 2;
+            return baseDmg * stab * eff * AvgRand;
+        }
+        double myHp = myMaxHp, oppHp = dMaxHp;
+        int turns = 0;
+        string best = "";
+        while (myHp > 0 && oppHp > 0 && turns < 60)
+        {
+            turns++;
+            var myBest = myMoves.OrderByDescending(AtkExp).First();
+            var dBest = dMoves.OrderByDescending(DefExp).First();
+            best = myBest.Name;
+            bool myFirst = mySpe >= dSpe;
+            var order = myFirst ? new[] { (true, myBest), (false, dBest) } : new[] { (false, dBest), (true, myBest) };
+            foreach (var (isMe, mv) in order)
+            {
+                if (isMe)
+                {
+                    if (oppHp <= 0) break;
+                    double d = AtkExp(mv);
+                    oppHp -= d;
+                    if (oppHp <= 0) break;
+                }
+                else
+                {
+                    if (myHp <= 0) break;
+                    double d = DefExp(mv);
+                    myHp -= d;
+                }
+            }
+        }
+        bool win = myHp > 0 && oppHp <= 0;
+        return (win, turns, Math.Max(0, myHp) * 100.0 / myMaxHp, best);
+    }
+
+    static int DefOf(SqliteConnection conn, int no)
+    {
+        using var c = conn.CreateCommand();
+        c.CommandText = "SELECT defense FROM pokemon WHERE national_no=@no";
+        c.Parameters.AddWithValue("@no", no);
+        var o = c.ExecuteScalar();
+        return o == null ? 50 : Convert.ToInt32(o);
+    }
+    static int SpdOf(SqliteConnection conn, int no)
+    {
+        using var c = conn.CreateCommand();
+        c.CommandText = "SELECT sp_defense FROM pokemon WHERE national_no=@no";
+        c.Parameters.AddWithValue("@no", no);
+        var o = c.ExecuteScalar();
+        return o == null ? 50 : Convert.ToInt32(o);
+    }
+
 }
