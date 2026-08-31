@@ -28,6 +28,8 @@ src/PokemonDex.Web/wwwroot/img/
 
 # 本机 agent 会话数据
 .agent-teams/
+.zcode/
+.video_agent/
 
 # 截图输出保留（作为验证证据），如下不忽略：
 # screenshots/

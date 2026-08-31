@@ -112,6 +112,9 @@ dotnet build PokemonDex.sln -c Debug
 # 运行单元测试（Core 数据层/查询/存储/同步/AI，无网）
 dotnet test src/PokemonDex.Core.Tests/PokemonDex.Core.Tests.csproj -c Debug
 
+# 一键跑全部测试流程（构建 → 单测 → 伤害计算 → API 集成 → 冒烟/E2E），见 tests/README.md
+powershell -ExecutionPolicy Bypass -File tests\run_all.ps1
+
 # 发布 win-x64 自包含包 + 打包 zip（tools/publish.ps1）
 powershell -ExecutionPolicy Bypass -File tools\publish.ps1
 ```
