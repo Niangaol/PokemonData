@@ -309,9 +309,7 @@ public class ChatController : ControllerBase
     {
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, content TEXT NOT NULL, thinking TEXT, created_at TEXT NOT NULL)";
-        cmd.ExecuteNonQuery();
+        AppDbContext.EnsureCreatedSafe(conn);
         return conn;
     }
 

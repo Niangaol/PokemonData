@@ -38,7 +38,7 @@ public class AppDbContext
         EnsureCreatedSafe(conn);
     }
 
-    /// <summary>在已打开的连接上执行建表（幂等）。</summary>
+    /// <summary>在已打开的连接上执行建表（幂等），并为旧库补齐缺失列。</summary>
     public static void EnsureCreatedSafe(SqliteConnection conn)
     {
         using var cmd = conn.CreateCommand();
@@ -47,6 +47,30 @@ public class AppDbContext
             cmd.CommandText = sql;
             cmd.ExecuteNonQuery();
         }
+        foreach (var (table, column, type) in ColumnMigrations)
+        {
+            if (ColumnExists(conn, table, column)) continue;
+            cmd.CommandText = $"ALTER TABLE [{table}] ADD COLUMN [{column}] {type}";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>列定义与代码演进后才补进建表语句的字段，此处为旧库兜底补列。</summary>
+    private static readonly (string Table, string Column, string Type)[] ColumnMigrations =
+    {
+        ("moves", "effect_json", "TEXT"),
+        ("chat_messages", "thinking", "TEXT"),
+    };
+
+    private static bool ColumnExists(SqliteConnection conn, string table, string column)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"PRAGMA table_info([{table}])";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            if (reader.GetString(1).Equals(column, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     public static readonly string[] SchemaStatements =
@@ -121,7 +145,8 @@ public class AppDbContext
             accuracy    TEXT,
             pp          TEXT,
             description TEXT,
-            generation  INTEGER
+            generation  INTEGER,
+            effect_json TEXT
         )
         """,
         """
@@ -179,6 +204,15 @@ public class AppDbContext
         CREATE TABLE IF NOT EXISTS app_settings (
             key   TEXT PRIMARY KEY,
             value TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            role       TEXT NOT NULL,
+            content    TEXT NOT NULL,
+            thinking   TEXT,
+            created_at TEXT NOT NULL
         )
         """
     };

@@ -148,7 +148,8 @@ public class PokedexRepository
                 foreach (var el in statsEl.EnumerateArray())
                 {
                     var form = el.TryGetProperty("Form", out var fv) ? fv.GetString() : "";
-                    var data = el.TryGetProperty("Data", out var dv) ? dv : default;
+                    // 兼容两种形状：数据集原始形状嵌套在 "Data" 下；导入器序列化的 StatBlock 为平铺键
+                    var data = el.TryGetProperty("Data", out var dv) ? dv : el;
                     int Get(params string[] keys)
                     {
                         foreach (var k in keys)
