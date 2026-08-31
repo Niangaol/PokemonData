@@ -1,0 +1,33 @@
+html, body, #app { height: 100%; margin: 0; }
+
+/* 全局选择框美化 */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 32px !important;
+  border-radius: 10px !important;
+  border: 1px solid #d1d5db !important;
+  background-color: #fff !important;
+  color: #1f2430 !important;
+}
+select:focus {
+  outline: none;
+  border-color: #3b6fe0 !important;
+  box-shadow: 0 0 0 3px rgba(59,110,224,.18);
+}
+input[type="checkbox"] {
+  accent-color: #3b6fe0;
+  width: 16px; height: 16px;
+  cursor: pointer;
+}
+input[type="number"] {
+  border-radius: 10px !important;
+  border: 1px solid #d1d5db !important;
+  background: #fff !important;
+  color: #1f2430 !important;
+  padding: 6px 10px !important;
+}
+button { color-scheme: light; }

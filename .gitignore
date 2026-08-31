@@ -1,0 +1,37 @@
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# 应用产物与本地数据
+dist/
+publish/
+*.zip
+*.db
+userdata/
+
+# 本地数据源副本（可从 GitHub 重新下载）
+pokemon-dataset-zh-main/
+
+# 依赖
+node_modules/
+
+# 抓取/调试草稿脚本与大体积缓存（一次性产物）
+tools/*
+!tools/publish.ps1
+__pycache__/
+
+# Web 静态资源中的第三方计算器与图片副本（部署时生成）
+src/PokemonDex.Web/wwwroot/calc/
+src/PokemonDex.Web/wwwroot/img/
+
+# 本机 agent 会话数据
+.agent-teams/
+
+# 截图输出保留（作为验证证据），如下不忽略：
+# screenshots/
+
+# 杂项
+*.log
+.DS_Store

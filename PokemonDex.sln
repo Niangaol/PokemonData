@@ -1,0 +1,41 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{387A6A20-25C7-4C53-A06F-13BC862D44AF}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PokemonDex.Core", "src\PokemonDex.Core\PokemonDex.Core.csproj", "{A07744AE-F7FE-4A0F-9075-7E09B64263C8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PokemonDex.Core.Tests", "src\PokemonDex.Core.Tests\PokemonDex.Core.Tests.csproj", "{541A2408-027D-4EB8-8BBF-8E5B9D16E845}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PokemonDex.App", "src\PokemonDex.App\PokemonDex.App.csproj", "{5D8CA140-BB9E-4997-A5AD-BCE6FBF0B56F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A07744AE-F7FE-4A0F-9075-7E09B64263C8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A07744AE-F7FE-4A0F-9075-7E09B64263C8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A07744AE-F7FE-4A0F-9075-7E09B64263C8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A07744AE-F7FE-4A0F-9075-7E09B64263C8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{541A2408-027D-4EB8-8BBF-8E5B9D16E845}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{541A2408-027D-4EB8-8BBF-8E5B9D16E845}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{541A2408-027D-4EB8-8BBF-8E5B9D16E845}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{541A2408-027D-4EB8-8BBF-8E5B9D16E845}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5D8CA140-BB9E-4997-A5AD-BCE6FBF0B56F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5D8CA140-BB9E-4997-A5AD-BCE6FBF0B56F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5D8CA140-BB9E-4997-A5AD-BCE6FBF0B56F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5D8CA140-BB9E-4997-A5AD-BCE6FBF0B56F}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{A07744AE-F7FE-4A0F-9075-7E09B64263C8} = {387A6A20-25C7-4C53-A06F-13BC862D44AF}
+		{541A2408-027D-4EB8-8BBF-8E5B9D16E845} = {387A6A20-25C7-4C53-A06F-13BC862D44AF}
+		{5D8CA140-BB9E-4997-A5AD-BCE6FBF0B56F} = {387A6A20-25C7-4C53-A06F-13BC862D44AF}
+	EndGlobalSection
+EndGlobal

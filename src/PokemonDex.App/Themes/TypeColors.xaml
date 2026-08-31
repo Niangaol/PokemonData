@@ -1,0 +1,52 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ============================================================
+         宝可梦属性标准配色（官方世代近似值，浅色主题）
+         ============================================================ -->
+    <SolidColorBrush x:Key="Type.草"     Color="#78C850" />
+    <SolidColorBrush x:Key="Type.火"     Color="#F08030" />
+    <SolidColorBrush x:Key="Type.水"     Color="#6890F0" />
+    <SolidColorBrush x:Key="Type.电"     Color="#F8B800" />
+    <SolidColorBrush x:Key="Type.一般"   Color="#A8A878" />
+    <SolidColorBrush x:Key="Type.飞行"   Color="#A890F0" />
+    <SolidColorBrush x:Key="Type.毒"     Color="#A040A0" />
+    <SolidColorBrush x:Key="Type.地面"   Color="#E0C068" />
+    <SolidColorBrush x:Key="Type.岩石"   Color="#B8A038" />
+    <SolidColorBrush x:Key="Type.虫"     Color="#A8B820" />
+    <SolidColorBrush x:Key="Type.幽灵"   Color="#705898" />
+    <SolidColorBrush x:Key="Type.钢"     Color="#B8B8D0" />
+    <SolidColorBrush x:Key="Type.冰"     Color="#98D8D8" />
+    <SolidColorBrush x:Key="Type.超能力" Color="#F85888" />
+    <SolidColorBrush x:Key="Type.龙"     Color="#7038F8" />
+    <SolidColorBrush x:Key="Type.恶"     Color="#705848" />
+    <SolidColorBrush x:Key="Type.妖精"   Color="#EE99AC" />
+    <SolidColorBrush x:Key="Type.格斗"   Color="#C03028" />
+
+    <!-- ============================================================
+         通用画刷（现代浅色主题）
+         ============================================================ -->
+    <SolidColorBrush x:Key="Bg"            Color="#F3F5F9" />
+    <SolidColorBrush x:Key="Panel"         Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Card"          Color="#FFFFFF" />
+    <SolidColorBrush x:Key="TextPrimary"   Color="#1F2430" />
+    <SolidColorBrush x:Key="TextSecondary" Color="#6B7280" />
+    <SolidColorBrush x:Key="Accent"        Color="#3B6FE0" />
+    <SolidColorBrush x:Key="TypeBadgeFg"   Color="#FFFFFF" />
+
+    <!-- ============================================================
+         属性徽章样式（TextBlock；前景白、加粗、内边距）
+         具体底色由使用处按属性设置 Background（如包一层 Border），
+         或直接设置 TextBlock.Background 纯色块。
+         ============================================================ -->
+    <Style x:Key="TypeBadge" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{StaticResource TypeBadgeFg}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Padding" Value="8,2" />
+        <Setter Property="Margin" Value="2,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextAlignment" Value="Center" />
+    </Style>
+
+</ResourceDictionary>

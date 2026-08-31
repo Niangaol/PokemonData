@@ -1,0 +1,43 @@
+<UserControl x:Class="PokemonDex.App.Views.PokemonDetailView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:models="clr-namespace:PokemonDex.Core.Models;assembly=PokemonDex.Core">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20" MaxWidth="900">
+            <TextBlock Text="{Binding Detail.Summary.NameZh}" FontSize="28" FontWeight="Bold"/>
+            <TextBlock Text="{Binding Detail.Summary.NameEn}" FontSize="14" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,15"/>
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Image Grid.Column="0" Source="{Binding Detail.Summary.Image, Converter={StaticResource ImagePathConverter}}" Width="200" Height="200" Margin="0,0,20,0"/>
+
+                <StackPanel Grid.Column="1">
+                    <ItemsControl ItemsSource="{Binding Detail.Summary.Types}" Margin="0,0,0,10">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{Binding Converter={StaticResource TypeToBrushConverter}}" Padding="8,3" CornerRadius="4" Margin="0,0,5,0">
+                                    <TextBlock Text="{Binding}" FontSize="13" Foreground="White" FontWeight="SemiBold"/>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding Detail.Summary.HeightCm, StringFormat={}{0:F1} cm}" Margin="0,0,0,5"/>
+                    <TextBlock Text="{Binding Detail.Summary.WeightKg, StringFormat={}{0:F1} kg}" Margin="0,0,0,5"/>
+                    <TextBlock Text="{Binding Detail.Summary.Category}" Margin="0,0,0,5"/>
+                    <TextBlock Text="{Binding Detail.Summary.Color}" Margin="0,0,0,5"/>
+                </StackPanel>
+            </Grid>
+
+            <TextBlock Text="{Binding StatusText}" Foreground="{StaticResource TextSecondary}" Margin="0,20,0,0"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
