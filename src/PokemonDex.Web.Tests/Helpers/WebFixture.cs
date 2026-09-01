@@ -19,6 +19,9 @@ public static class WebFixture
 
         WriteMon(root, 7, "杰尼龟", "ゼニガメ", "Squirtle", new[] { "水" }, 1, 44, 48, 65, 50, 64, 43);
         WriteMon(root, 51, "三地鼠", "ダグトリオ", "Dugtrio", new[] { "地面" }, 1, 35, 100, 50, 30, 30, 50);
+        // 妙蛙花追加 Mega 形态（含形态自带 Stats），用于形态相关用例
+        WriteMon(root, 3, "妙蛙花", "フシギバナ", "Venusaur", new[] { "草", "毒" }, 1, 80, 82, 83, 100, 100, 80,
+            ("超级妙蛙花", new[] { "草", "恶" }, 80, 120, 123, 125, 120, 90));
 
         // 重写 national.json / simple_pokedex.json 覆盖全部 9 只
         var all = new (int No, string Zh, string Ja, string En, string[] Types, int Gen)[]
@@ -59,10 +62,47 @@ public static class WebFixture
         return root;
     }
 
-    /// <summary>写出与真实数据集同构的单只宝可梦 JSON（结构与 TestData.BuildMinimalPokemonJson 一致）。</summary>
+    /// <summary>写出与真实数据集同构的单只宝可梦 JSON（结构与 TestData.BuildMinimalPokemonJson 一致）。
+    /// megaForm 可选：附加一个特殊形态（raw forms 与 raw stats 各加一条，导入后 root Stats 为平铺 StatBlock 形状）。</summary>
     private static void WriteMon(string root, int no, string zh, string ja, string en, string[] types, int gen,
-        int hp, int atk, int def, int spa, int spd, int spe)
+        int hp, int atk, int def, int spa, int spd, int spe,
+        (string Name, string[] Types, int hp, int atk, int def, int spa, int spd, int spe)? megaForm = null)
     {
+        var forms = (object)new[]
+        {
+            new { name = zh, types, height = "1.0m", weight = "10.0kg", image = $"{no:D4}-{zh}.png" }
+        };
+        var stats = (object)new[]
+        {
+            new { form = "一般", data = new
+            {
+                hp = $"{hp}", attack = $"{atk}", defense = $"{def}",
+                sp_attack = $"{spa}", sp_defense = $"{spd}", speed = $"{spe}"
+            } }
+        };
+        if (megaForm != null)
+        {
+            var (fn, ft, mhp, matk, mdef, mspa, mspd, mspe) = megaForm.Value;
+            forms = new object[]
+            {
+                new { name = zh, types, height = "1.0m", weight = "10.0kg", image = $"{no:D4}-{zh}.png" },
+                new { name = fn, types = ft, height = "1.2m", weight = "100.0kg", image = $"{no:D4}-{zh}.png" },
+            };
+            stats = new object[]
+            {
+                new { form = "一般", data = new
+                {
+                    hp = $"{hp}", attack = $"{atk}", defense = $"{def}",
+                    sp_attack = $"{spa}", sp_defense = $"{spd}", speed = $"{spe}"
+                } },
+                new { form = fn, data = new
+                {
+                    hp = $"{mhp}", attack = $"{matk}", defense = $"{mdef}",
+                    sp_attack = $"{mspa}", sp_defense = $"{mspd}", speed = $"{mspe}"
+                } },
+            };
+        }
+
         var json = new
         {
             name_zh = zh,
@@ -71,18 +111,8 @@ public static class WebFixture
             pokedex_id = $"{no:D4}",
             description = $"{zh}（{en}）是{gen}世代登场的宝可梦。",
             profile = $"{zh}的简介。",
-            forms = new[]
-            {
-                new { name = zh, types, height = "1.0m", weight = "10.0kg", image = $"{no:D4}-{zh}.png" }
-            },
-            stats = new[]
-            {
-                new { form = "一般", data = new
-                {
-                    hp = $"{hp}", attack = $"{atk}", defense = $"{def}",
-                    sp_attack = $"{spa}", sp_defense = $"{spd}", speed = $"{spe}"
-                } }
-            },
+            forms,
+            stats,
             type_effectiveness = Array.Empty<object>(),
             pokedex_entries = new[]
             {

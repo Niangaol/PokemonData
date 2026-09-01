@@ -99,4 +99,46 @@ public class CoverageRuleTests(CustomWebApplicationFactory factory)
 
     private static StringContent JsonBody(object obj) =>
         new(JsonSerializer.Serialize(obj), Encoding.UTF8, "application/json");
+
+    // ---- 特殊形态（Mega）----
+
+    [Fact]
+    public async Task Duel_DefenderForms_CountedAsTargets()
+    {
+        // 妙蛙花的「超级妙蛙花」形态（草/恶）应作为独立目标出现
+        var resp = await Client.PostAsync("/api/battle/coverage-duel",
+            JsonBody(new { attackerNo = 25, moveNos = new int?[] { 85 } }));
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var targets = doc.RootElement.GetProperty("targets");
+        Assert.True(targets.GetArrayLength() >= 9); // 基础 8 只 + 1 个形态
+        var mega = targets.EnumerateArray()
+            .FirstOrDefault(t => t.GetProperty("nameZh").GetString() == "妙蛙花 超级妙蛙花");
+        Assert.Equal(1, mega.GetProperty("formIdx").GetInt32());
+        Assert.Equal("草,恶", mega.GetProperty("types").GetString());
+    }
+
+    [Fact]
+    public async Task Duel_AttackerForm_UsesFormStats()
+    {
+        // 妙蛙花基础形态特攻100，超级妙蛙花特攻125（同样十万伏特打杰尼龟，伤害应更高）
+        var pctOf = async (int form) =>
+        {
+            var resp = await Client.PostAsync("/api/battle/coverage", JsonBody(new
+            {
+                attackerNo = 3, attackerForm = form, moveNos = new int?[] { 85 },
+                level = 50, atkPreset = "none", defPreset = "bulky",
+            }));
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            foreach (var t in doc.RootElement.GetProperty("targets").EnumerateArray())
+                if (t.GetProperty("no").GetInt32() == 7)
+                    return t.GetProperty("maxPct").GetDouble();
+            return -1.0;
+        };
+        var basePct = await pctOf(0);
+        var megaPct = await pctOf(1);
+        // 手算：基线特攻120 → baseDmg=42 → 84/151=55.6；Mega 特攻145 → baseDmg=51 → 102/151=67.5
+        Assert.Equal(55.6, basePct);
+        Assert.Equal(67.5, megaPct);
+    }
 }

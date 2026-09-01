@@ -165,7 +165,7 @@ onMounted(load)
         </div>
         <div v-if="!res" class="empty">选择攻击方和招式后点击计算</div>
         <div class="list" v-else>
-          <div v-for="(t, idx) in (tab === 'ko' ? koList : notList)" :key="t.no" class="row" @click="emit('select', t.no)" style="color:#1f2430 !important;">
+          <div v-for="(t, idx) in (tab === 'ko' ? koList : notList)" :key="t.no + '-' + (t.formIdx || 0)" class="row" @click="emit('select', t.no)" style="color:#1f2430 !important;">
             <span class="rank">{{ idx + 1 }}</span>
             <img class="img" :src="imgSrc(t.no)" loading="lazy" @error="e => e.target.style.display='none'"/>
             <div class="mid">

@@ -37,7 +37,45 @@ public class CoverageController : ControllerBase
     }
 
     public record MoveInfo(int No, string Name, string Type, string Category, int Power);
-    record Target(int No, string NameZh, string Types, int Hp, string BestMove, double MinPct, double MaxPct, int Hits, bool Ko);
+    record Target(int No, int FormIdx, string NameZh, string Types, int Hp, string BestMove, double MinPct, double MaxPct, int Hits, bool Ko);
+
+    static readonly string[] HiddenFormNames = { "超极巨化", "TOTEM", "LOW POWER MODE", "DRIVE MODE", "AQUATIC MODE", "GLIDE MODE" };
+
+    static bool HiddenForm(string? name)
+        => name != null && HiddenFormNames.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 取第 formIdx 个形态（0=基础形态）的六维。优先 Forms[i].Stats（小写键 dict，真实数据集自带），
+    /// 回退根级 Stats 数组（Data 嵌套 PascalCase 或 StatBlock 平铺）。找不到有效数值返回 null。
+    /// </summary>
+    internal static (int hp, int atk, int def, int spa, int spd, int spe)? GetFormStats(JsonElement detail, int formIdx)
+    {
+        if (detail.TryGetProperty("Forms", out var forms) && forms.GetArrayLength() > formIdx &&
+            forms[formIdx].TryGetProperty("Stats", out var fs) && fs.ValueKind == JsonValueKind.Object &&
+            fs.TryGetProperty("hp", out var fh) && fh.ValueKind == JsonValueKind.Number)
+        {
+            int GD(string k) => fs.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+            return (GD("hp"), GD("attack"), GD("defense"), GD("sp_attack"), GD("sp_defense"), GD("speed"));
+        }
+        if (detail.TryGetProperty("Stats", out var sts) && sts.GetArrayLength() > formIdx)
+        {
+            var s = sts[formIdx];
+            var data = s.TryGetProperty("Data", out var dv) ? dv
+                : s.TryGetProperty("data", out var dv2) ? dv2 : s;
+            if (data.ValueKind != JsonValueKind.Object) return null;
+            int G(string k, params string[] alt)
+            {
+                if (data.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number) return v.GetInt32();
+                foreach (var a in alt)
+                    if (data.TryGetProperty(a, out var v2) && v2.ValueKind == JsonValueKind.Number) return v2.GetInt32();
+                return 0;
+            }
+            return (G("Hp", "hp"), G("Attack", "attack", "Atk", "atk"), G("Defense", "defense", "Def", "def"),
+                    G("SpAttack", "sp_attack", "Spa", "spa"), G("SpDefense", "sp_defense", "Spd", "spd"),
+                    G("Speed", "speed", "Spe", "spe"));
+        }
+        return null;
+    }
 
     static SqliteConnection Open()
     {
@@ -214,11 +252,8 @@ public class CoverageController : ControllerBase
                             var f = arr9[req.AttackerForm];
                             atkName = r9.GetString(0) + " " + (f.TryGetProperty("Name", out var f9n) ? f9n.GetString() : "");
                             atkTypes = string.Join(",", f.TryGetProperty("Types", out var f9t) ? f9t.EnumerateArray().Select(x => x.GetString()) : Enumerable.Empty<string>());
-                            if (f.TryGetProperty("Stats", out var f9s))
-                            {
-                                int G(string k) => f9s.TryGetProperty(k, out var v) ? v.GetInt32() : 0;
-                                atkBase = (G("attack"), G("sp_attack"));
-                            }
+                            if (GetFormStats(d9, req.AttackerForm) is { } fst9)
+                                atkBase = (fst9.atk, fst9.spa);
                         }
                     }
                 }
@@ -272,54 +307,78 @@ public class CoverageController : ControllerBase
 
         var champ = Champions();
         var targets = new List<Target>();
+        void FightTarget(int no, int formIdx, string name, string types, int hpB, int defB, int spdB)
+        {
+            int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
+            string defP = req.DefPreset;
+            int def = Stat(defB, L, defP, "def", 1.0);
+            int spd = Stat(spdB, L, defP, "spd", 1.0);
+
+            MoveInfo? best = null; double bMin = 0, bMax = 0; int bHits = 999;
+            foreach (var mv in moves)
+            {
+                bool isPhys = mv.Category == "物理";
+                int atkStat = StatEx(BaseOf(req.AtkBase, isPhys ? atkBase.atk : atkBase.spa, isPhys ? "atk" : "spa"),
+                    L, req.AtkPreset, isPhys ? "atk" : "spa", req.AtkEvs, req.AtkNature);
+                if (req.AtkBoost > 0) atkStat = (int)Math.Floor(atkStat * (2.0 + req.AtkBoost) / 2.0);
+                else if (req.AtkBoost < 0) atkStat = (int)Math.Floor(atkStat * 2.0 / (2.0 - req.AtkBoost));
+                int dStat = isPhys ? def : spd;
+                double eff = Effectiveness(mv.Type, types);
+                if (eff == 0) continue;
+                double stab = atkTypes.Contains(mv.Type) ? 1.5 : 1.0;
+                double weather = mv.Type switch
+                {
+                    "火" when req.Weather == "sun" => 1.5,
+                    "水" when req.Weather == "sun" => 0.5,
+                    "水" when req.Weather == "rain" => 1.5,
+                    "火" when req.Weather == "rain" => 0.5,
+                    _ => 1.0
+                };
+                double baseDmg = Math.Floor(Math.Floor(22.0 * mv.Power * atkStat / dStat) / 50.0) + 2;
+                double dmg = baseDmg * stab * eff * weather;
+                double min = Math.Floor(dmg * 0.85), max = Math.Floor(dmg);
+                if (min < 1) min = 1;
+                int hits = Math.Max(1, (int)Math.Ceiling(hp / min));
+                if (hits < bHits || (hits == bHits && best != null && max > bMax))
+                { bHits = hits; best = mv; bMin = min * 100.0 / hp; bMax = max * 100.0 / hp; }
+            }
+            if (best == null)
+                targets.Add(new Target(no, formIdx, name, types, hp, "无效", 0, 0, 999, false));
+            else
+                targets.Add(new Target(no, formIdx, name, types, hp, best.Name, Math.Round(bMin, 1), Math.Round(bMax, 1), bHits, bHits <= 2));
+        }
+
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT national_no, name_zh, types, hp, defense, sp_defense FROM pokemon";
+            cmd.CommandText = "SELECT national_no, name_zh, types, hp, defense, sp_defense, detail_json FROM pokemon";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
                 int no = r.GetInt32(0);
                 if (champ.Count > 0 && !champ.Contains(no)) continue;
                 if (no == req.AttackerNo) continue;
-                string defTypes = r.GetString(2);
-                int hpB = r.GetInt32(3), defB = r.GetInt32(4), spdB = r.GetInt32(5);
-                int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
-                string defP = req.DefPreset;
-                int def = Stat(defB, L, defP, "def", 1.0);
-                int spd = Stat(spdB, L, defP, "spd", 1.0);
+                FightTarget(no, 0, r.GetString(1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5));
 
-                MoveInfo? best = null; double bMin = 0, bMax = 0; int bHits = 999;
-                foreach (var mv in moves)
+                // 特殊形态（Mega 等）也纳入打击面目标
+                if (r.IsDBNull(6)) continue;
+                try
                 {
-                    bool isPhys = mv.Category == "物理";
-                    int atkStat = StatEx(BaseOf(req.AtkBase, isPhys ? atkBase.atk : atkBase.spa, isPhys ? "atk" : "spa"),
-                        L, req.AtkPreset, isPhys ? "atk" : "spa", req.AtkEvs, req.AtkNature);
-                    if (req.AtkBoost > 0) atkStat = (int)Math.Floor(atkStat * (2.0 + req.AtkBoost) / 2.0);
-                    else if (req.AtkBoost < 0) atkStat = (int)Math.Floor(atkStat * 2.0 / (2.0 - req.AtkBoost));
-                    int dStat = isPhys ? def : spd;
-                    double eff = Effectiveness(mv.Type, defTypes);
-                    if (eff == 0) continue;
-                    double stab = atkTypes.Contains(mv.Type) ? 1.5 : 1.0;
-                    double weather = mv.Type switch
+                    var d = JsonDocument.Parse(r.GetString(6)).RootElement;
+                    if (!d.TryGetProperty("Forms", out var fms) || !d.TryGetProperty("Stats", out var sts)) continue;
+                    for (int fi = 1; fi < fms.GetArrayLength(); fi++)
                     {
-                        "火" when req.Weather == "sun" => 1.5,
-                        "水" when req.Weather == "sun" => 0.5,
-                        "水" when req.Weather == "rain" => 1.5,
-                        "火" when req.Weather == "rain" => 0.5,
-                        _ => 1.0
-                    };
-                    double baseDmg = Math.Floor(Math.Floor(22.0 * mv.Power * atkStat / dStat) / 50.0) + 2;
-                    double dmg = baseDmg * stab * eff * weather;
-                    double min = Math.Floor(dmg * 0.85), max = Math.Floor(dmg);
-                    if (min < 1) min = 1;
-                    int hits = Math.Max(1, (int)Math.Ceiling(hp / min));
-                    if (hits < bHits || (hits == bHits && best != null && max > bMax))
-                    { bHits = hits; best = mv; bMin = min * 100.0 / hp; bMax = max * 100.0 / hp; }
+                        var f = fms[fi];
+                        var fname = f.TryGetProperty("Name", out var fn) ? fn.GetString() : "";
+                        if (HiddenForm(fname)) continue;
+                        var fst = GetFormStats(d, fi);
+                        if (fst == null) continue;
+                        var ftypes = f.TryGetProperty("Types", out var fty)
+                            ? string.Join(",", fty.EnumerateArray().Select(x => x.GetString()))
+                            : r.GetString(2);
+                        FightTarget(no, fi, r.GetString(1) + " " + fname, ftypes, fst.Value.hp, fst.Value.def, fst.Value.spd);
+                    }
                 }
-                    if (best == null)
-                        targets.Add(new Target(no, r.GetString(1), defTypes, hp, "无效", 0, 0, 999, false));
-                    else
-                        targets.Add(new Target(no, r.GetString(1), defTypes, hp, best.Name, Math.Round(bMin, 1), Math.Round(bMax, 1), bHits, bHits <= 2));
+                catch { }
             }
         }
         var sorted = targets.OrderBy(x => x.Ko ? 0 : 1).ThenBy(x => x.Hits).ThenByDescending(x => x.MaxPct).ToList();
@@ -329,7 +388,7 @@ public class CoverageController : ControllerBase
             moves = moves.Select(m => new { m.Name, m.Type, m.Power }),
             total = sorted.Count,
             koCount = sorted.Count(x => x.Ko),
-            targets = sorted.Select(x => new { x.No, x.NameZh, x.Types, x.Hp, x.BestMove, x.MinPct, x.MaxPct, x.Hits, x.Ko })
+            targets = sorted.Select(x => new { x.No, x.FormIdx, x.NameZh, x.Types, x.Hp, x.BestMove, x.MinPct, x.MaxPct, x.Hits, x.Ko })
         };
         // 打击面结果持久化：相同配置直接读库，数据更新时统一清空重算
         var covKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
@@ -382,7 +441,7 @@ public class CoverageController : ControllerBase
         public Dictionary<string, int>? AtkBase { get; set; }
     }
 
-    record DuelTarget(int No, string NameZh, string Types, bool Win, int Turns, double MyHpPct, double OppHpPct, string BestMove);
+    record DuelTarget(int No, int FormIdx, string NameZh, string Types, bool Win, int Turns, double MyHpPct, double OppHpPct, string BestMove);
 
     [HttpPost("coverage-duel")]
     public IActionResult CoverageDuel([FromBody] DuelRequest req)
@@ -398,7 +457,8 @@ public class CoverageController : ControllerBase
         var (atkName, atkTypesRaw, ab) = LoadMon(conn, req.AttackerNo);
         if (atkName == null) return Ok(new { targets = Array.Empty<object>(), note = "攻击方不存在" });
         var atkTypes = atkTypesRaw;
-        // 形态覆盖属性/种族
+        int fHp = HpOf(conn, req.AttackerNo), fDef = DefOf(conn, req.AttackerNo), fSpd = SpdOf(conn, req.AttackerNo);
+        // 形态覆盖属性/种族值（含 HP/防御/特防/速度，Mega 形态六维通常全部不同）
         if (req.AttackerForm > 0)
         {
             using var cf = conn.CreateCommand();
@@ -415,10 +475,10 @@ public class CoverageController : ControllerBase
                         var f = fms[req.AttackerForm];
                         atkName = atkName + " " + (f.TryGetProperty("Name", out var fn) ? fn.GetString() : "");
                         atkTypes = string.Join(",", f.GetProperty("Types").EnumerateArray().Select(x => x.GetString()));
-                        if (f.TryGetProperty("Stats", out var f9s))
+                        if (GetFormStats(d, req.AttackerForm) is { } fst)
                         {
-                            int G(string k) => f9s.TryGetProperty(k, out var v) ? v.GetInt32() : 0;
-                            ab = (G("attack"), G("sp_attack"), G("speed"));
+                            ab = (fst.atk, fst.spa, fst.spe);
+                            fHp = fst.hp; fDef = fst.def; fSpd = fst.spd;
                         }
                     }
                 }
@@ -443,37 +503,63 @@ public class CoverageController : ControllerBase
 
         var champ = Champions();
         var targets = new List<DuelTarget>();
+        // 攻击方能力值（含形态/自定义覆盖）与防守目标无关，提到循环外
+        int hpEv = EvOf(req.AtkEvs, "hp");
+        int myHp = (int)((2.0 * BaseOf(req.AtkBase, fHp, "hp") + 31 + (hpEv >= 0 ? hpEv : (req.AtkPreset == "none" ? 0 : 63))) * L / 100.0) + L + 10;
+        int mySpe = StatEx(BaseOf(req.AtkBase, ab.spe, "spe"), L, "none", "speed", req.AtkEvs, req.AtkNature);
+        int myDef = StatEx(BaseOf(req.AtkBase, fDef, "def"), L, "none", "def", req.AtkEvs, req.AtkNature);
+        int mySpd = StatEx(BaseOf(req.AtkBase, fSpd, "spd"), L, "none", "spd", req.AtkEvs, req.AtkNature);
+        int myAtk = StatEx(BaseOf(req.AtkBase, ab.atk, "atk"), L, req.AtkPreset, "atk", req.AtkEvs, req.AtkNature);
+        int mySpa = StatEx(BaseOf(req.AtkBase, ab.spa, "spa"), L, req.AtkPreset, "spa", req.AtkEvs, req.AtkNature);
+
+        void FightOne(int no, int formIdx, string name, string types, int hpB, int atkB, int defB, int spaB, int spdB, int speB)
+        {
+            // 防守方默认配置
+            int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
+            int dDef = Stat(defB, L, req.DefPreset, "def", 1.0);
+            int dSpd = Stat(spdB, L, req.DefPreset, "spd", 1.0);
+            int dAtk = Stat(atkB, L, req.DefPreset, "atk", 1.0);
+            int dSpa = Stat(spaB, L, req.DefPreset, "spa", 1.0);
+            int dSpe = Stat(speB, L, req.DefPreset, "speed", 1.0);
+            // 防守方招式（op.gg 常用，找不到就通用电光一闪/破坏光线）
+            var dMoves = DefenderMoves(conn, no, atkTypes);
+            var (win, turns, myPct, bestMove) = Simulate(atkTypes, moves, myHp, mySpe, myDef, mySpd, myAtk, mySpa,
+                dAtk, dSpa, dDef, dSpd, hp, dSpe, dMoves, types, req.Weather, L, req.AtkPreset, req.DefPreset);
+            targets.Add(new DuelTarget(no, formIdx, name, types, win, turns, myPct, 0, bestMove));
+        }
+
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT national_no, name_zh, types, hp, attack, defense, sp_attack, sp_defense, speed FROM pokemon";
+            cmd.CommandText = "SELECT national_no, name_zh, types, hp, attack, defense, sp_attack, sp_defense, speed, detail_json FROM pokemon";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
                 int no = r.GetInt32(0);
                 if (champ.Count > 0 && !champ.Contains(no)) continue;
                 if (no == req.AttackerNo) continue;
-                string types = r.GetString(2);
-                int hpB = r.GetInt32(3), atkB = r.GetInt32(4), defB = r.GetInt32(5), spaB = r.GetInt32(6), spdB = r.GetInt32(7), speB = r.GetInt32(8);
-                // 防守方默认配置
-                int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
-                int dDef = Stat(defB, L, req.DefPreset, "def", 1.0);
-                int dSpd = Stat(spdB, L, req.DefPreset, "spd", 1.0);
-                int dAtk = Stat(atkB, L, req.DefPreset, "atk", 1.0);
-                int dSpa = Stat(spaB, L, req.DefPreset, "spa", 1.0);
-                int dSpe = Stat(speB, L, req.DefPreset, "speed", 1.0);
-                // 攻击方（支持自定义努力值/性格/种族值覆盖）
-                int hpEv = EvOf(req.AtkEvs, "hp");
-                int myHp = (int)((2.0 * BaseOf(req.AtkBase, HpOf(conn, req.AttackerNo), "hp") + 31 + (hpEv >= 0 ? hpEv : (req.AtkPreset == "none" ? 0 : 63))) * L / 100.0) + L + 10;
-                int mySpe = StatEx(BaseOf(req.AtkBase, ab.spe, "spe"), L, "none", "speed", req.AtkEvs, req.AtkNature);
-                // 防守方招式（op.gg 常用，找不到就通用电光一闪/破坏光线）
-                var dMoves = DefenderMoves(conn, no, atkTypes);
-                // 模拟
-                int myDef = StatEx(BaseOf(req.AtkBase, DefOf(conn, req.AttackerNo), "def"), L, "none", "def", req.AtkEvs, req.AtkNature);
-                int mySpd = StatEx(BaseOf(req.AtkBase, SpdOf(conn, req.AttackerNo), "spd"), L, "none", "spd", req.AtkEvs, req.AtkNature);
-                int myAtk = StatEx(BaseOf(req.AtkBase, ab.atk, "atk"), L, req.AtkPreset, "atk", req.AtkEvs, req.AtkNature);
-                int mySpa = StatEx(BaseOf(req.AtkBase, ab.spa, "spa"), L, req.AtkPreset, "spa", req.AtkEvs, req.AtkNature);
-                var (win, turns, myPct, bestMove) = Simulate(atkTypes, moves, myHp, mySpe, myDef, mySpd, myAtk, mySpa, dAtk, dSpa, dDef, dSpd, hp, dSpe, dMoves, types, req.Weather, L, req.AtkPreset, req.DefPreset);
-                targets.Add(new DuelTarget(no, r.GetString(1), types, win, turns, myPct, 0, bestMove));
+                FightOne(no, 0, r.GetString(1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), r.GetInt32(8));
+
+                // 特殊形态（Mega 等）也纳入打击面目标
+                if (r.IsDBNull(9)) continue;
+                try
+                {
+                    var d = JsonDocument.Parse(r.GetString(9)).RootElement;
+                    if (!d.TryGetProperty("Forms", out var fms) || !d.TryGetProperty("Stats", out var sts)) continue;
+                    for (int fi = 1; fi < fms.GetArrayLength(); fi++)
+                    {
+                        var f = fms[fi];
+                        var fname = f.TryGetProperty("Name", out var fn) ? fn.GetString() : "";
+                        if (HiddenForm(fname)) continue;
+                        var fst = GetFormStats(d, fi);
+                        if (fst == null) continue;
+                        var ftypes = f.TryGetProperty("Types", out var fty)
+                            ? string.Join(",", fty.EnumerateArray().Select(x => x.GetString()))
+                            : r.GetString(2);
+                        FightOne(no, fi, r.GetString(1) + " " + fname, ftypes,
+                            fst.Value.hp, fst.Value.atk, fst.Value.def, fst.Value.spa, fst.Value.spd, fst.Value.spe);
+                    }
+                }
+                catch { }
             }
         }
         var sorted = targets.OrderByDescending(x => x.Win).ThenBy(x => x.Turns).ToList();
@@ -482,7 +568,7 @@ public class CoverageController : ControllerBase
             attacker = atkName,
             total = sorted.Count,
             winCount = sorted.Count(x => x.Win),
-            targets = sorted.Select(x => new { x.No, x.NameZh, x.Types, x.Win, x.Turns, x.MyHpPct, x.BestMove })
+            targets = sorted.Select(x => new { x.No, x.FormIdx, x.NameZh, x.Types, x.Win, x.Turns, x.MyHpPct, x.BestMove })
         };
         var json = JsonSerializer.Serialize(response, CamelJson);
         _derived.SetCoverage(cacheKey, json);
