@@ -43,6 +43,14 @@ export const api = {
   importData() { return request('/settings/import', { method: 'POST' }); },
   checkUpdate() { return request('/settings/update/check', { method: 'POST' }); },
   applyUpdate() { return request('/settings/update/apply', { method: 'POST' }); },
+  updateAll(skipDownload = false) {
+    return request('/settings/update-all', { method: 'POST', body: JSON.stringify({ skipDownload }) });
+  },
+  deriveData() { return request('/settings/derive', { method: 'POST' }); },
+  getAiConfig() { return request('/settings/ai-config'); },
+  saveAiConfig(cfg) {
+    return request('/settings/ai-config', { method: 'POST', body: JSON.stringify(cfg) });
+  },
   // Chat
   chatStatus() { return request('/chat/status'); },
   chatModels() { return request('/chat/models'); },

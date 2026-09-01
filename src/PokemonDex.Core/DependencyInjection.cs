@@ -41,8 +41,13 @@ public static class DependencyInjection
         services.AddSingleton<HttpClient>();
         services.AddSingleton<IUpdateService>(sp =>
             new UpdateService(data, conn, sp.GetRequiredService<HttpClient>()));
+        services.AddSingleton(new DerivedStore(conn));
+        // AI 提供者按 app_settings.ai_provider 路由：ollama（默认本地）/ stepfun（云端 OpenAI 兼容）
         services.AddSingleton<IAssistantProvider>(sp =>
-            new OllamaAssistantProvider(ollamaBaseUrl, sp.GetRequiredService<HttpClient>()));
+            new RoutingAssistantProvider(
+                sp.GetRequiredService<IAppSettings>(),
+                ollamaBaseUrl,
+                sp.GetRequiredService<HttpClient>()));
 
         return services;
     }

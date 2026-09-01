@@ -14,6 +14,7 @@ public class ChatController : ControllerBase
 {
     private readonly IAssistantProvider _assistant;
     private readonly string _connectionString;
+    private readonly PokemonDex.Core.Store.DerivedStore _derived;
     private static Lazy<JsonElement> _chart = new(LoadChart);
 
     private const string SystemPrompt = """
@@ -32,10 +33,11 @@ public class ChatController : ControllerBase
         规则：数值必须来自工具结果；谁更快用 speed_tiers；一群目标用什么招用 calc_coverage；闲聊不需要工具就直接回答。
         """;
 
-    public ChatController(IAssistantProvider assistant)
+    public ChatController(IAssistantProvider assistant, PokemonDex.Core.Store.DerivedStore? derived = null)
     {
         _assistant = assistant;
         _connectionString = PokedexPaths.GetConnectionString();
+        _derived = derived ?? new PokemonDex.Core.Store.DerivedStore(_connectionString);
     }
 
     // ---- 历史持久化 ----
@@ -780,7 +782,12 @@ public class ChatController : ControllerBase
             sb.AppendLine($"  #{t.No} {t.Name}[{t.Types}] 用{t.Move} {t.MinPct}%~{t.MaxPct}%" + (t.Gko ? " 必杀" : t.Pko ? " 可能必杀" : ""));
         if (immune.Count > 0)
             sb.AppendLine("完全无效: " + string.Join("、", immune.Take(8).Select(t => $"{t.Name}#{t.No}")) + (immune.Count > 8 ? " 等" : ""));
-        return sb.ToString().TrimEnd();
+        var result = sb.ToString().TrimEnd();
+
+        // 结果持久化：数据更新时统一清空，下次同参查询直接命中
+        var cacheKey = PokemonDex.Core.Store.DerivedStore.CoverageKey("ai", atkNo, string.Join(",", moveNos), level);
+        try { _derived.SetCoverage(cacheKey, result); } catch { }
+        return result;
     }
 
     // ---- 8. 速度线 ----

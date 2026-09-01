@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using PokemonDex.Core.Data;
+using PokemonDex.Core.Store;
 
 namespace PokemonDex.Web.Controllers;
 
@@ -12,6 +13,9 @@ public class CoverageController : ControllerBase
     static Dictionary<string, Dictionary<string, double>>? _chart;
     static HashSet<string>? _zhTypes;
     static HashSet<int>? _champ;
+    private readonly DerivedStore _derived;
+
+    public CoverageController(DerivedStore derived) => _derived = derived;
 
     public class CoverageRequest
     {
@@ -128,8 +132,13 @@ public class CoverageController : ControllerBase
     [HttpPost("coverage")]
     public IActionResult Coverage([FromBody] CoverageRequest req)
     {
-        LoadChart();
         var L = req.Level <= 0 ? 50 : req.Level;
+        var cacheKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost);
+        var cachedJson = _derived.GetCoverage(cacheKey);
+        if (cachedJson != null) return Content(cachedJson, "application/json");
+
+        LoadChart();
         using var conn = Open();
 
         // 攻击方信息
@@ -192,6 +201,16 @@ public class CoverageController : ControllerBase
             }
         }
         var moves = req.MoveNos.Where(x => x.HasValue && moveMap.ContainsKey(x.Value)).Select(x => moveMap[x.Value]).ToList();
+        // 请求里明确指定的招式若不在学习集，直接查 moves 表补齐（不依赖 detail_json 的 MoveNo）
+        foreach (var no in req.MoveNos.Where(x => x.HasValue && !moveMap.ContainsKey(x.Value)).Select(x => x!.Value).Distinct())
+        {
+            using var c2 = conn.CreateCommand();
+            c2.CommandText = "SELECT name_zh, type, category, power FROM moves WHERE move_no=@no";
+            c2.Parameters.AddWithValue("@no", no);
+            using var r2 = c2.ExecuteReader();
+            if (r2.Read() && int.TryParse(r2.IsDBNull(3) ? "0" : r2.GetString(3), out var pw2v) && pw2v > 0)
+                moves.Add(new MoveInfo(no, r2.GetString(0), r2.GetString(1), r2.GetString(2), pw2v));
+        }
         if (moves.Count == 0)
                 {
                     string[] skip = { "破坏光线", "终极冲击", "真气拳", "破坏之钳", "超极巨化冲击" };
@@ -253,14 +272,20 @@ public class CoverageController : ControllerBase
             }
         }
         var sorted = targets.OrderBy(x => x.Ko ? 0 : 1).ThenBy(x => x.Hits).ThenByDescending(x => x.MaxPct).ToList();
-        return Ok(new
+        var response = new
         {
             attacker = atkName,
             moves = moves.Select(m => new { m.Name, m.Type, m.Power }),
             total = sorted.Count,
             koCount = sorted.Count(x => x.Ko),
             targets = sorted.Select(x => new { x.No, x.NameZh, x.Types, x.Hp, x.BestMove, x.MinPct, x.MaxPct, x.Hits, x.Ko })
-        });
+        };
+        // 打击面结果持久化：相同配置直接读库，数据更新时统一清空重算
+        var covKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost);
+        var json = JsonSerializer.Serialize(response);
+        _derived.SetCoverage(covKey, json);
+        return Content(json, "application/json");
     }
 
     static int Stat(int b, int L, string preset, string stat, double nature)
@@ -307,8 +332,13 @@ public class CoverageController : ControllerBase
     [HttpPost("coverage-duel")]
     public IActionResult CoverageDuel([FromBody] DuelRequest req)
     {
-        LoadChart();
         var L = req.Level <= 0 ? 50 : req.Level;
+        var cacheKey = DerivedStore.CoverageKey("web-duel", req.AttackerNo, req.AttackerForm,
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost);
+        var cachedJson = _derived.GetCoverage(cacheKey);
+        if (cachedJson != null) return Content(cachedJson, "application/json");
+
+        LoadChart();
         using var conn = Open();
         var (atkName, atkTypesRaw, ab) = LoadMon(conn, req.AttackerNo);
         if (atkName == null) return Ok(new { targets = Array.Empty<object>(), note = "攻击方不存在" });
@@ -381,13 +411,16 @@ public class CoverageController : ControllerBase
             }
         }
         var sorted = targets.OrderByDescending(x => x.Win).ThenBy(x => x.Turns).ToList();
-        return Ok(new
+        var response = new
         {
             attacker = atkName,
             total = sorted.Count,
             winCount = sorted.Count(x => x.Win),
             targets = sorted.Select(x => new { x.No, x.NameZh, x.Types, x.Win, x.Turns, x.MyHpPct, x.BestMove })
-        });
+        };
+        var json = JsonSerializer.Serialize(response);
+        _derived.SetCoverage(cacheKey, json);
+        return Content(json, "application/json");
     }
 
     Dictionary<int, MoveInfo> LoadLearnset(SqliteConnection conn, int no)

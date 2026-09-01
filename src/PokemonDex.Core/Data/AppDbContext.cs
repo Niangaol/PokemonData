@@ -214,6 +214,13 @@ public class AppDbContext
             thinking   TEXT,
             created_at TEXT NOT NULL
         )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS coverage_cache (
+            cache_key   TEXT PRIMARY KEY,
+            result_json TEXT NOT NULL,
+            created_at  TEXT NOT NULL
+        )
         """
     };
 }
