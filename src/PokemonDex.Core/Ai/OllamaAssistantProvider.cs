@@ -91,14 +91,20 @@ public class OllamaAssistantProvider : IAssistantProvider
             messages = (messages ?? Array.Empty<ChatMessage>())
                 .Select(m => new { role = m.Role, content = m.Content })
                 .ToArray(),
-            stream = true
+            stream = true,
+            // 工具结果较长，默认 4096 上下文容易在多轮工具对话中溢出（Ollama 会直接 400）
+            options = new { num_ctx = 8192 }
         };
 
         using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         using var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/api/chat") { Content = content };
 
         using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        resp.EnsureSuccessStatusCode();
+        if (!resp.IsSuccessStatusCode)
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            throw new HttpRequestException($"Ollama 返回 {(int)resp.StatusCode}: {(body.Length > 300 ? body[..300] : body)}");
+        }
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);

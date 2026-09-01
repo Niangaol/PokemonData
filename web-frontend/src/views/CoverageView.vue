@@ -41,7 +41,7 @@ async function run() {
   if (!attacker.value) return
   loading.value = true
   try {
-    const d = await fetch('http://localhost:5000/api/battle/coverage', {
+    const d = await fetch('http://localhost:5000/api/battle/coverage-duel', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ attackerNo: attacker.value.no, attackerForm: attacker.value.formIdx || 0, moveNos: selMoves.value, level: 50, atkPreset: atkPreset.value, defPreset: defPreset.value, weather: weather.value || null, atkBoost: +atkBoost.value })
     }).then(x => x.json())
@@ -49,8 +49,8 @@ async function run() {
   } catch {}
   loading.value = false
 }
-const koList = computed(() => (res.value?.targets || []).filter(t => t.ko))
-const notList = computed(() => (res.value?.targets || []).filter(t => !t.ko))
+const koList = computed(() => (res.value?.targets || []).filter(t => t.win))
+const notList = computed(() => (res.value?.targets || []).filter(t => !t.win))
 const imgSrc = no => `http://localhost:5000/img/dex/${no}.png`
 watch(selMoves, v => { if (v.length > 4) selMoves.value = v.slice(0, 4) })
 onMounted(load)
@@ -105,11 +105,11 @@ onMounted(load)
       <div class="result">
         <div class="summary">
           <span class="sc">环境 <b>{{ res?.targets?.length || 0 }}</b> 只</span>
-          <span class="ok">✅ 3回内能打 <b>{{ koList.length }}</b></span>
-          <span class="bad">❌ 打不动 <b>{{ notList.length }}</b></span>
+          <span class="ok">✅ 能打过 <b>{{ koList.length }}</b></span>
+          <span class="bad">❌ 打不过 <b>{{ notList.length }}</b></span>
           <div class="tabs">
-            <button :class="{ on: tab === 'not' }" @click="tab = 'not'">打不动</button>
-            <button :class="{ on: tab === 'ko' }" @click="tab = 'ko'">能打</button>
+            <button :class="{ on: tab === 'not' }" @click="tab = 'not'">打不过</button>
+            <button :class="{ on: tab === 'ko' }" @click="tab = 'ko'">打得过</button>
           </div>
         </div>
         <div v-if="!res" class="empty">选择攻击方和招式后点击计算</div>
@@ -124,9 +124,9 @@ onMounted(load)
               </div>
             </div>
             <span class="mv">{{ t.bestMove }}</span>
-            <div class="bar"><div :style="{ width: Math.min(100, t.maxPct) + '%' }"></div></div>
-            <span class="pct">{{ t.minPct }}~{{ t.maxPct }}%</span>
-            <span class="hits" :class="{ bad: !t.ko }">{{ t.ko ? t.hits + '回' : '打不动' }}</span>
+            <div class="bar"><div :style="{ width: Math.min(100, t.myHpPct) + '%' }"></div></div>
+            <span class="pct">{{ t.turns }}回合</span>
+            <span class="hits" :class="{ bad: !t.win }">{{ t.win ? '赢·剩' + Math.round(t.myHpPct) + '%' : '打不过' }}</span>
           </div>
         </div>
       </div>

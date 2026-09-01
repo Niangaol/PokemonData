@@ -14,4 +14,9 @@
   <ItemGroup>
     <ProjectReference Include="..\PokemonDex.Core\PokemonDex.Core.csproj" />
   </ItemGroup>
+
+  <!-- 供 Web.Tests 直接测试 agent 工具方法 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="PokemonDex.Web.Tests" />
+  </ItemGroup>
 </Project>
