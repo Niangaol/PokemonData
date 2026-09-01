@@ -85,9 +85,10 @@ public class OllamaAssistantProvider : IAssistantProvider
         IReadOnlyList<ChatMessage> messages, string? model = null,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        var resolvedModel = await ResolveModelAsync(model, ct);
         var payload = new
         {
-            model = model ?? _modelProvider?.Invoke() ?? "",
+            model = resolvedModel,
             messages = (messages ?? Array.Empty<ChatMessage>())
                 .Select(m => new { role = m.Role, content = m.Content })
                 .ToArray(),
@@ -141,6 +142,20 @@ public class OllamaAssistantProvider : IAssistantProvider
 
             yield return chunk;
         }
+    }
+
+    /// <summary>
+    /// 解析实际使用的模型：未指定/为空/不在本地模型列表时（如从云端提供者切换回来），
+    /// 自动回退到第一个可用模型，避免 Ollama 因模型名无效报 400。
+    /// </summary>
+    private async Task<string> ResolveModelAsync(string? model, CancellationToken ct)
+    {
+        var candidate = model ?? _modelProvider?.Invoke();
+        if (string.IsNullOrWhiteSpace(candidate)) candidate = null;
+        var models = await GetModelsAsync(ct);
+        if (models.Count == 0) return candidate ?? "";
+        if (models.Any(m => m.Name == candidate)) return candidate!;
+        return models[0].Name;
     }
 
     public async Task<AssistantReply> ChatAsync(

@@ -33,6 +33,17 @@ public class OpenAiCompatibleProvider : IAssistantProvider
     public string BaseUrl => _baseUrl;
     public string? ApiKey => _apiKey;
 
+    /// <summary>
+    /// 角色映射：工具结果以 role:"tool" 直发会被严格校验的云端接口拒绝
+    /// （要求 tool_call_id，而本实现走内容内嵌 &lt;tool&gt; 标签方案），降级为 user 消息并加前缀。
+    /// </summary>
+    internal static object[] ToWireMessages(IReadOnlyList<ChatMessage>? messages)
+        => (messages ?? Array.Empty<ChatMessage>())
+            .Select(m => m.Role == "tool"
+                ? new { role = "user", content = "[工具结果]\n" + m.Content }
+                : new { role = m.Role, content = m.Content })
+            .ToArray();
+
     public Task<bool> IsAvailableAsync(CancellationToken ct = default)
         => Task.FromResult(_apiKey != null);
 
@@ -75,58 +86,69 @@ public class OpenAiCompatibleProvider : IAssistantProvider
             yield break;
         }
 
-        var payload = new
+        // 请求的模型在云端不存在时（如前端残留的本地模型名），自动回退默认模型重试一次
+        var useModel = string.IsNullOrWhiteSpace(model) ? _model : model!;
+        for (var attempt = 0; ; attempt++)
         {
-            model = string.IsNullOrWhiteSpace(model) ? _model : model,
-            messages = (messages ?? Array.Empty<ChatMessage>())
-                .Select(m => new { role = m.Role, content = m.Content })
-                .ToArray(),
-            stream = true
-        };
+            var payload = new
+            {
+                model = useModel,
+                messages = ToWireMessages(messages),
+                stream = true
+            };
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/chat/completions")
-        {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
-        };
-        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (!resp.IsSuccessStatusCode)
-        {
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            yield return new ChatChunk { Content = $"云端接口错误 {(int)resp.StatusCode}: {(body.Length > 200 ? body[..200] : body)}", Done = true };
+            using var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/chat/completions")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                var canRetry = (int)resp.StatusCode == 404 && attempt == 0 && _model != null &&
+                               !string.Equals(useModel, _model, StringComparison.OrdinalIgnoreCase);
+                if (canRetry)
+                {
+                    useModel = _model;
+                    continue;
+                }
+                yield return new ChatChunk { Content = $"云端接口错误 {(int)resp.StatusCode}: {(body.Length > 200 ? body[..200] : body)}", Done = true };
+                yield break;
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            while (!reader.EndOfStream)
+            {
+                ct.ThrowIfCancellationRequested();
+                var line = await reader.ReadLineAsync(ct);
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (!line.StartsWith("data:")) continue;
+                var data = line["data:".Length..].Trim();
+                if (data == "[DONE]") { yield return new ChatChunk { Done = true }; yield break; }
+
+                string? content = null, reasoning = null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(data);
+                    if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
+                    {
+                        var delta = choices[0].GetProperty("delta");
+                        if (delta.TryGetProperty("content", out var cp) && cp.ValueKind == JsonValueKind.String)
+                            content = cp.GetString();
+                        // 推理类模型（如 step 系列）把思考过程放在 reasoning_content
+                        if (delta.TryGetProperty("reasoning_content", out var rp) && rp.ValueKind == JsonValueKind.String)
+                            reasoning = rp.GetString();
+                    }
+                }
+                catch (JsonException) { }
+
+                if (!string.IsNullOrEmpty(reasoning) || !string.IsNullOrEmpty(content))
+                    yield return new ChatChunk { Content = content ?? "", Thinking = reasoning };
+            }
+            yield return new ChatChunk { Done = true };
             yield break;
         }
-
-        await using var stream = await resp.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        while (!reader.EndOfStream)
-        {
-            ct.ThrowIfCancellationRequested();
-            var line = await reader.ReadLineAsync(ct);
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            if (!line.StartsWith("data:")) continue;
-            var data = line["data:".Length..].Trim();
-            if (data == "[DONE]") break;
-
-            string? content = null, reasoning = null;
-            try
-            {
-                using var doc = JsonDocument.Parse(data);
-                if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
-                {
-                    var delta = choices[0].GetProperty("delta");
-                    if (delta.TryGetProperty("content", out var cp) && cp.ValueKind == JsonValueKind.String)
-                        content = cp.GetString();
-                    // 推理类模型（如 step 系列）把思考过程放在 reasoning_content
-                    if (delta.TryGetProperty("reasoning_content", out var rp) && rp.ValueKind == JsonValueKind.String)
-                        reasoning = rp.GetString();
-                }
-            }
-            catch (JsonException) { }
-
-            if (!string.IsNullOrEmpty(reasoning) || !string.IsNullOrEmpty(content))
-                yield return new ChatChunk { Content = content ?? "", Thinking = reasoning };
-        }
-        yield return new ChatChunk { Done = true };
     }
 
     public async Task<AssistantReply> ChatAsync(
@@ -139,9 +161,7 @@ public class OpenAiCompatibleProvider : IAssistantProvider
             var payload = new
             {
                 model = string.IsNullOrWhiteSpace(model) ? _model : model,
-                messages = (messages ?? Array.Empty<ChatMessage>())
-                    .Select(m => new { role = m.Role, content = m.Content })
-                    .ToArray(),
+                messages = ToWireMessages(messages),
                 stream = false
             };
             using var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/chat/completions")

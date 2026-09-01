@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using PokemonDex.Core.Ai;
 using PokemonDex.Core.Data;
 using PokemonDex.Core.Models;
@@ -86,6 +87,38 @@ public class OpenAiProviderTests
         var last = p.ChatStreamAsync(new[] { new ChatMessage("user", "hi") }).ToBlockingEnumerable().Last();
         Assert.True(last.Done);
         Assert.Contains("401", last.Content);
+    }
+
+    [Fact]
+    public void ChatAsync_ToolMessage_SentAsUserWithPrefix()
+    {
+        // 云端接口要求 tool 消息带 tool_call_id；本实现降级为 user + 前缀
+        string? body = null;
+        var handler = new FakeHttpMessageHandler
+        {
+            Responder = req =>
+            {
+                body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return FakeHttpMessageHandler.Json("""{"choices":[{"message":{"content":"ok"}}]}""");
+            }
+        };
+        var p = new OpenAiCompatibleProvider("sk-test", http: new HttpClient(handler));
+        var reply = p.ChatAsync(new[]
+        {
+            new ChatMessage("user", "问题"),
+            new ChatMessage("tool", "查询结果"),
+        }).GetAwaiter().GetResult();
+
+        Assert.True(reply.Success);
+        Assert.NotNull(body);
+        using var doc = JsonDocument.Parse(body!);
+        var msgs = doc.RootElement.GetProperty("messages");
+        Assert.Equal(2, msgs.GetArrayLength());
+        Assert.Equal("user", msgs[1].GetProperty("role").GetString());
+        var content1 = msgs[1].GetProperty("content").GetString();
+        Assert.NotNull(content1);
+        Assert.Contains("[工具结果]", content1);
+        Assert.Contains("查询结果", content1);
     }
 
     [Fact]

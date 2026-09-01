@@ -113,6 +113,8 @@ public class ChatController : ControllerBase
             {
                 var content = new StringBuilder();
                 var thinking = new StringBuilder();
+                // 部分推理模型把思考包在 <think>...</think> 里混在正文流里，流式拆分后单独推送
+                var thinkFilter = new ThinkStreamFilter();
                 await foreach (var chunk in _assistant.ChatStreamAsync(convo, req?.Model))
                 {
                     if (!string.IsNullOrEmpty(chunk.Thinking))
@@ -122,9 +124,17 @@ public class ChatController : ControllerBase
                     }
                     if (!string.IsNullOrEmpty(chunk.Content))
                     {
-                        content.Append(chunk.Content);
-                        await Sse(new { type = "content", text = chunk.Content });
+                        foreach (var (isThink, piece) in thinkFilter.Feed(chunk.Content))
+                        {
+                            if (isThink) { thinking.Append(piece); await Sse(new { type = "thinking", text = piece }); }
+                            else { content.Append(piece); await Sse(new { type = "content", text = piece }); }
+                        }
                     }
+                }
+                foreach (var (isThink, piece) in thinkFilter.Flush())
+                {
+                    if (isThink) { thinking.Append(piece); await Sse(new { type = "thinking", text = piece }); }
+                    else { content.Append(piece); await Sse(new { type = "content", text = piece }); }
                 }
 
                 var text = content.ToString();
@@ -864,6 +874,66 @@ public class ChatController : ControllerBase
                 return JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement.Clone();
         }
         throw new FileNotFoundException("typechart.json 未找到");
+    }
+
+    /// <summary>
+    /// 流式拆分 &lt;think&gt;...&lt;/think&gt;：思考内容路由到 Thinking，其余路由到 Content。
+    /// 标签可能被流式切块打断，用短缓冲驻留尾部以识别跨块标签。
+    /// </summary>
+    internal sealed class ThinkStreamFilter
+    {
+        private bool _inThink;
+        private string _buf = "";
+        private const string OpenTag = "<think>";
+        private const string CloseTag = "</think>";
+
+        public IEnumerable<(bool Think, string Text)> Feed(string text)
+        {
+            _buf += text;
+            while (true)
+            {
+                if (!_inThink)
+                {
+                    var open = _buf.IndexOf(OpenTag, StringComparison.Ordinal);
+                    if (open >= 0)
+                    {
+                        if (open > 0) yield return (false, _buf[..open]);
+                        _buf = _buf[(open + OpenTag.Length)..];
+                        _inThink = true;
+                        continue;
+                    }
+                    var keep = Math.Min(_buf.Length, OpenTag.Length - 1);
+                    if (_buf.Length > keep)
+                    {
+                        yield return (false, _buf[..^keep]);
+                        _buf = _buf[^keep..];
+                    }
+                    yield break;
+                }
+                var close = _buf.IndexOf(CloseTag, StringComparison.Ordinal);
+                if (close >= 0)
+                {
+                    if (close > 0) yield return (true, _buf[..close]);
+                    _buf = _buf[(close + CloseTag.Length)..];
+                    _inThink = false;
+                    continue;
+                }
+                var keep2 = Math.Min(_buf.Length, CloseTag.Length - 1);
+                if (_buf.Length > keep2)
+                {
+                    yield return (true, _buf[..^keep2]);
+                    _buf = _buf[^keep2..];
+                }
+                yield break;
+            }
+        }
+
+        public IEnumerable<(bool Think, string Text)> Flush()
+        {
+            if (_buf.Length == 0) yield break;
+            yield return (_inThink, _buf);
+            _buf = "";
+        }
     }
 
     public class HistoryRequest { public List<ChatMessage>? Messages { get; set; } }
