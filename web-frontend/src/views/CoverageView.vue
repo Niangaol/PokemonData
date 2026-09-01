@@ -5,6 +5,22 @@ const roster = ref([])
 const attacker = ref(null), allMoves = ref([]), selMoves = ref([])
 const atkPreset = ref('max'), defPreset = ref('bulky'), weather = ref('')
 const atkBoost = ref(0)
+const atkNature = ref(''), customOn = ref(false)
+const evText = ref({ hp: '', atk: '', def: '', spa: '', spd: '', spe: '' })
+const baseText = ref({ hp: '', atk: '', def: '', spa: '', spd: '', spe: '' })
+const EV_NAMES = [['hp', 'HP'], ['atk', '攻击'], ['def', '防御'], ['spa', '特攻'], ['spd', '特防'], ['spe', '速度']]
+const NATURES = [
+  ['', '无性格修正'], ['adamant', '固执(攻↑特攻↓)'], ['modest', '内敛(特攻↑攻↓)'],
+  ['jolly', '爽朗(速↑特攻↓)'], ['timid', '胆小(速↑攻↓)'], ['bold', '大胆(防↑攻↓)'],
+  ['impish', '淘气(防↑特攻↓)'], ['calm', '温和(特防↑攻↓)'], ['careful', '慎重(特防↑特攻↓)'],
+  ['naive', '天真(速↑特防↓)'], ['hasty', '急躁(速↑防↓)'],
+]
+function numDict(d) {
+  const out = {}
+  let any = false
+  for (const [k, v] of Object.entries(d)) if (v !== '' && v !== null && !isNaN(+v)) { out[k] = +v; any = true }
+  return any ? out : null
+}
 const res = ref(null), tab = ref('not'), loading = ref(false)
 const TC = { '一般':'#9fa19f','火':'#e8622c','水':'#2f80ed','电':'#f4d23c','草':'#3fa129','冰':'#3fd8ff','格斗':'#bf5548','毒':'#9141cb','地面':'#d97845','飞行':'#8fa8dd','超能力':'#ef4179','虫':'#8cb230','岩石':'#b6a136','幽灵':'#6a5d9c','龙':'#4f60e2','恶':'#5a5465','钢':'#6fa8b8','妖精':'#ef8fb0' }
 const tc = t => TC[t] || '#9ca3af'
@@ -41,9 +57,20 @@ async function run() {
   if (!attacker.value) return
   loading.value = true
   try {
+    const body = {
+      attackerNo: attacker.value.no, attackerForm: attacker.value.formIdx || 0,
+      moveNos: selMoves.value, level: 50, atkPreset: atkPreset.value, defPreset: defPreset.value,
+      weather: weather.value || null, atkBoost: +atkBoost.value,
+    }
+    if (customOn.value) {
+      const evs = numDict(evText.value), base = numDict(baseText.value)
+      if (evs) body.atkEvs = evs
+      if (atkNature.value) body.atkNature = atkNature.value
+      if (base) body.atkBase = base
+    }
     const d = await fetch('http://localhost:5000/api/battle/coverage-duel', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ attackerNo: attacker.value.no, attackerForm: attacker.value.formIdx || 0, moveNos: selMoves.value, level: 50, atkPreset: atkPreset.value, defPreset: defPreset.value, weather: weather.value || null, atkBoost: +atkBoost.value })
+      body: JSON.stringify(body)
     }).then(x => x.json())
     res.value = d
   } catch {}
@@ -98,6 +125,30 @@ onMounted(load)
           <div class="row2">
             <label>天气 <select v-model="weather" style="color:#1f2430 !important;background:#fff;"><option value="">无</option><option value="sun">晴天</option><option value="rain">下雨</option></select></label>
             <label>强化 <select v-model="atkBoost" style="color:#1f2430 !important;background:#fff;"><option :value="0">无</option><option :value="1">+1</option><option :value="2">+2</option></select></label>
+          </div>
+          <label class="custom-toggle">
+            <input type="checkbox" v-model="customOn" />
+            自定义努力值 / 性格 / 种族值
+          </label>
+          <div v-if="customOn" class="custom-box">
+            <label>性格
+              <select v-model="atkNature" style="color:#1f2430 !important;background:#fff;">
+                <option v-for="[v, label] in NATURES" :key="v" :value="v">{{ label }}</option>
+              </select>
+            </label>
+            <div class="mini-grid">
+              <span class="mini-hd">努力值(0-252)</span>
+              <label v-for="[k, label] in EV_NAMES" :key="'ev-' + k">
+                {{ label }}<input v-model="evText[k]" type="number" min="0" max="252" placeholder="0" />
+              </label>
+            </div>
+            <div class="mini-grid">
+              <span class="mini-hd">种族值覆盖(留空=用图鉴值)</span>
+              <label v-for="[k, label] in EV_NAMES" :key="'bs-' + k">
+                {{ label }}<input v-model="baseText[k]" type="number" min="1" max="255" placeholder="-" />
+              </label>
+            </div>
+            <p class="mini-hint">规则：两回合内打不赢的对手都算「打不过」</p>
           </div>
         </div>
       </div>
@@ -178,4 +229,11 @@ onMounted(load)
 .pct { font-size: 12px; color: #6b7280 !important; text-align: right; }
 .hits { font-weight: 800; text-align: right; }
 .hits.bad { color: #dc2626 !important; }
+.custom-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #3b6fe0 !important; font-weight: 700; cursor: pointer; margin-top: 4px; }
+.custom-box { margin-top: 10px; padding: 10px; background: #f8fafc; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
+.mini-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; align-items: end; }
+.mini-grid label { font-size: 11px; color: #4b5563 !important; display: flex; flex-direction: column; gap: 3px; }
+.mini-grid input { width: 100%; padding: 5px 6px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; color: #1f2430 !important; background: #fff; }
+.mini-hd { font-size: 11px; font-weight: 700; color: #6b7280 !important; }
+.mini-hint { font-size: 11px; color: #9ca3af !important; margin: 0; }
 </style>

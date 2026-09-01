@@ -17,6 +17,9 @@ public class CoverageController : ControllerBase
 
     public CoverageController(DerivedStore derived) => _derived = derived;
 
+    // 缓存序列化保持与 MVC 一致的 camelCase，前端契约不变
+    private static readonly JsonSerializerOptions CamelJson = new(JsonSerializerDefaults.Web);
+
     public class CoverageRequest
     {
         public int AttackerNo { get; set; }
@@ -27,6 +30,10 @@ public class CoverageController : ControllerBase
         public string DefPreset { get; set; } = "bulky";    // hp252=252HP, none=0全0
         public string? Weather { get; set; }
         public int AtkBoost { get; set; } = 0;
+        // 自定义攻击方配置（可选，优先于 preset）
+        public Dictionary<string, int>? AtkEvs { get; set; }    // hp/atk/def/spa/spd/spe → 0..252
+        public string? AtkNature { get; set; }                   // adamant/modest/jolly/timid/bold/impish/calm/careful/naive/hasty
+        public Dictionary<string, int>? AtkBase { get; set; }    // 覆盖种族值
     }
 
     public record MoveInfo(int No, string Name, string Type, string Category, int Power);
@@ -94,6 +101,49 @@ public class CoverageController : ControllerBase
         _ => 0
     };
 
+    static string AtkCustomPart(Dictionary<string, int>? evs, string? nature, Dictionary<string, int>? baseOver)
+        => evs == null && nature == null && baseOver == null ? ""
+           : (evs != null ? JsonSerializer.Serialize(evs) : "-") + "|" + (nature ?? "-") + "|" + (baseOver != null ? JsonSerializer.Serialize(baseOver) : "-");
+
+    // ---- 自定义努力值/性格/种族值 ----
+    // EvOf：自定义努力值（0-252 → /4 贡献）；未指定返回 -1，由调用方回落到 preset
+    static int EvOf(Dictionary<string, int>? evs, string stat)
+        => evs != null && evs.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 252) / 4 : -1;
+
+    static int BaseOf(Dictionary<string, int>? over, int fallback, string stat)
+        => over != null && over.TryGetValue(stat, out var v) ? v : fallback;
+
+    static double NatureMul(string? n, string stat)
+    {
+        if (string.IsNullOrEmpty(n)) return 1.0;
+        var table = new Dictionary<string, (string up, string down)>
+        {
+            ["adamant"] = ("atk", "spa"), ["modest"] = ("spa", "atk"),
+            ["jolly"] = ("spe", "spa"), ["timid"] = ("spe", "atk"),
+            ["bold"] = ("def", "atk"), ["impish"] = ("def", "spa"),
+            ["calm"] = ("spd", "atk"), ["careful"] = ("spd", "spa"),
+            ["naive"] = ("spe", "spd"), ["hasty"] = ("spe", "def"),
+        };
+        if (table.TryGetValue(n.ToLowerInvariant(), out var t))
+        {
+            if (t.up == stat) return 1.1;
+            if (t.down == stat) return 0.9;
+        }
+        return 1.0;
+    }
+
+    /// <summary>Stat 的自定义版：努力值/性格可被请求参数逐项覆盖，未指定回落 preset。</summary>
+    static int StatEx(int b, int L, string preset, string stat, Dictionary<string, int>? evs, string? nature)
+    {
+        var ev = EvOf(evs, stat);
+        if (ev < 0) ev = EvBonus(preset, stat);
+        int v = (int)Math.Floor((2.0 * b + 31 + ev) * L / 100.0) + 5;
+        // 保留旧语义：max 预设 = 满努力 + 攻/特攻 10% 提升（除非显式指定性格）
+        var mul = nature != null ? NatureMul(nature, stat)
+            : preset == "max" && stat is "atk" or "spa" ? 1.1 : 1.0;
+        return (int)Math.Floor(v * mul);
+    }
+
     [HttpGet("roster")]
     public IActionResult Roster()
     {
@@ -134,7 +184,7 @@ public class CoverageController : ControllerBase
     {
         var L = req.Level <= 0 ? 50 : req.Level;
         var cacheKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
-            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost);
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkEvs, req.AtkNature, req.AtkBase));
         var cachedJson = _derived.GetCoverage(cacheKey);
         if (cachedJson != null) return Content(cachedJson, "application/json");
 
@@ -242,7 +292,8 @@ public class CoverageController : ControllerBase
                 foreach (var mv in moves)
                 {
                     bool isPhys = mv.Category == "物理";
-                    int atkStat = Stat(isPhys ? atkBase.atk : atkBase.spa, L, req.AtkPreset, isPhys ? "atk" : "spa", 1.1);
+                    int atkStat = StatEx(BaseOf(req.AtkBase, isPhys ? atkBase.atk : atkBase.spa, isPhys ? "atk" : "spa"),
+                        L, req.AtkPreset, isPhys ? "atk" : "spa", req.AtkEvs, req.AtkNature);
                     if (req.AtkBoost > 0) atkStat = (int)Math.Floor(atkStat * (2.0 + req.AtkBoost) / 2.0);
                     else if (req.AtkBoost < 0) atkStat = (int)Math.Floor(atkStat * 2.0 / (2.0 - req.AtkBoost));
                     int dStat = isPhys ? def : spd;
@@ -265,10 +316,10 @@ public class CoverageController : ControllerBase
                     if (hits < bHits || (hits == bHits && best != null && max > bMax))
                     { bHits = hits; best = mv; bMin = min * 100.0 / hp; bMax = max * 100.0 / hp; }
                 }
-                if (best == null)
-                    targets.Add(new Target(no, r.GetString(1), defTypes, hp, "无效", 0, 0, 999, false));
-                else
-                    targets.Add(new Target(no, r.GetString(1), defTypes, hp, best.Name, Math.Round(bMin, 1), Math.Round(bMax, 1), bHits, bHits <= 3));
+                    if (best == null)
+                        targets.Add(new Target(no, r.GetString(1), defTypes, hp, "无效", 0, 0, 999, false));
+                    else
+                        targets.Add(new Target(no, r.GetString(1), defTypes, hp, best.Name, Math.Round(bMin, 1), Math.Round(bMax, 1), bHits, bHits <= 2));
             }
         }
         var sorted = targets.OrderBy(x => x.Ko ? 0 : 1).ThenBy(x => x.Hits).ThenByDescending(x => x.MaxPct).ToList();
@@ -282,8 +333,8 @@ public class CoverageController : ControllerBase
         };
         // 打击面结果持久化：相同配置直接读库，数据更新时统一清空重算
         var covKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
-            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost);
-        var json = JsonSerializer.Serialize(response);
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkEvs, req.AtkNature, req.AtkBase));
+        var json = JsonSerializer.Serialize(response, CamelJson);
         _derived.SetCoverage(covKey, json);
         return Content(json, "application/json");
     }
@@ -325,6 +376,10 @@ public class CoverageController : ControllerBase
         public string DefPreset { get; set; } = "bulky";
         public string? Weather { get; set; }
         public int AtkBoost { get; set; } = 0;
+        // 自定义攻击方配置（可选，优先于 preset）
+        public Dictionary<string, int>? AtkEvs { get; set; }
+        public string? AtkNature { get; set; }
+        public Dictionary<string, int>? AtkBase { get; set; }
     }
 
     record DuelTarget(int No, string NameZh, string Types, bool Win, int Turns, double MyHpPct, double OppHpPct, string BestMove);
@@ -334,7 +389,7 @@ public class CoverageController : ControllerBase
     {
         var L = req.Level <= 0 ? 50 : req.Level;
         var cacheKey = DerivedStore.CoverageKey("web-duel", req.AttackerNo, req.AttackerForm,
-            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost);
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkEvs, req.AtkNature, req.AtkBase));
         var cachedJson = _derived.GetCoverage(cacheKey);
         if (cachedJson != null) return Content(cachedJson, "application/json");
 
@@ -373,6 +428,16 @@ public class CoverageController : ControllerBase
         // 攻击方招式
         var moveMap = LoadLearnset(conn, req.AttackerNo);
         var moves = req.MoveNos.Where(x => x.HasValue && moveMap.ContainsKey(x.Value)).Select(x => moveMap[x.Value]).ToList();
+        // 请求里明确指定的招式若不在学习集，直接查 moves 表补齐（不依赖 detail_json 的 MoveNo）
+        foreach (var no in req.MoveNos.Where(x => x.HasValue && !moveMap.ContainsKey(x.Value)).Select(x => x!.Value).Distinct())
+        {
+            using var c2 = conn.CreateCommand();
+            c2.CommandText = "SELECT name_zh, type, category, power FROM moves WHERE move_no=@no";
+            c2.Parameters.AddWithValue("@no", no);
+            using var r2 = c2.ExecuteReader();
+            if (r2.Read() && int.TryParse(r2.IsDBNull(3) ? "0" : r2.GetString(3), out var pw2v) && pw2v > 0)
+                moves.Add(new MoveInfo(no, r2.GetString(0), r2.GetString(1), r2.GetString(2), pw2v));
+        }
         if (moves.Count == 0) moves = moveMap.Values.OrderByDescending(m => m.Power).Take(4).ToList();
         if (moves.Count == 0) return Ok(new { targets = Array.Empty<object>(), note = "无输出招式" });
 
@@ -396,16 +461,17 @@ public class CoverageController : ControllerBase
                 int dAtk = Stat(atkB, L, req.DefPreset, "atk", 1.0);
                 int dSpa = Stat(spaB, L, req.DefPreset, "spa", 1.0);
                 int dSpe = Stat(speB, L, req.DefPreset, "speed", 1.0);
-                // 攻击方
-                int myHp = (int)((2.0 * HpOf(conn, req.AttackerNo) + 31 + (req.AtkPreset == "none" ? 0 : 63)) * L / 100.0) + L + 10;
-                int mySpe = Stat(ab.spe, L, "none", "speed", 1.0);
+                // 攻击方（支持自定义努力值/性格/种族值覆盖）
+                int hpEv = EvOf(req.AtkEvs, "hp");
+                int myHp = (int)((2.0 * BaseOf(req.AtkBase, HpOf(conn, req.AttackerNo), "hp") + 31 + (hpEv >= 0 ? hpEv : (req.AtkPreset == "none" ? 0 : 63))) * L / 100.0) + L + 10;
+                int mySpe = StatEx(BaseOf(req.AtkBase, ab.spe, "spe"), L, "none", "speed", req.AtkEvs, req.AtkNature);
                 // 防守方招式（op.gg 常用，找不到就通用电光一闪/破坏光线）
                 var dMoves = DefenderMoves(conn, no, atkTypes);
                 // 模拟
-                int myDef = Stat(DefOf(conn, req.AttackerNo), L, "none", "def", 1.0);
-                int mySpd = Stat(SpdOf(conn, req.AttackerNo), L, "none", "spd", 1.0);
-                int myAtk = Stat(ab.atk, L, req.AtkPreset, "atk", 1.1);
-                int mySpa = Stat(ab.spa, L, req.AtkPreset, "spa", 1.1);
+                int myDef = StatEx(BaseOf(req.AtkBase, DefOf(conn, req.AttackerNo), "def"), L, "none", "def", req.AtkEvs, req.AtkNature);
+                int mySpd = StatEx(BaseOf(req.AtkBase, SpdOf(conn, req.AttackerNo), "spd"), L, "none", "spd", req.AtkEvs, req.AtkNature);
+                int myAtk = StatEx(BaseOf(req.AtkBase, ab.atk, "atk"), L, req.AtkPreset, "atk", req.AtkEvs, req.AtkNature);
+                int mySpa = StatEx(BaseOf(req.AtkBase, ab.spa, "spa"), L, req.AtkPreset, "spa", req.AtkEvs, req.AtkNature);
                 var (win, turns, myPct, bestMove) = Simulate(atkTypes, moves, myHp, mySpe, myDef, mySpd, myAtk, mySpa, dAtk, dSpa, dDef, dSpd, hp, dSpe, dMoves, types, req.Weather, L, req.AtkPreset, req.DefPreset);
                 targets.Add(new DuelTarget(no, r.GetString(1), types, win, turns, myPct, 0, bestMove));
             }
@@ -418,7 +484,7 @@ public class CoverageController : ControllerBase
             winCount = sorted.Count(x => x.Win),
             targets = sorted.Select(x => new { x.No, x.NameZh, x.Types, x.Win, x.Turns, x.MyHpPct, x.BestMove })
         };
-        var json = JsonSerializer.Serialize(response);
+        var json = JsonSerializer.Serialize(response, CamelJson);
         _derived.SetCoverage(cacheKey, json);
         return Content(json, "application/json");
     }
@@ -499,7 +565,7 @@ public class CoverageController : ControllerBase
         double AtkExp(MoveInfo mv)
         {
             bool phys = mv.Category == "物理";
-            int A = Stat(phys ? myAtk : mySpa, L, atkPreset, phys ? "atk" : "spa", 1.1);
+            int A = phys ? myAtk : mySpa;   // 传入的已是最终能力值，不再走 Stat 公式（避免二次叠加）
             int D = phys ? dDef : dSpd;
             double eff = Effectiveness(mv.Type, dTypes);
             if (eff == 0) return 0;
@@ -511,7 +577,7 @@ public class CoverageController : ControllerBase
         double DefExp(MoveInfo mv)
         {
             bool phys = mv.Category == "物理";
-            int A = Stat(phys ? dAtk : dSpa, L, defPreset, phys ? "atk" : "spa", 1.0);
+            int A = phys ? dAtk : dSpa;     // 同上，直接用最终能力值
             int D = phys ? myDef : mySpd;
             double eff = Effectiveness(mv.Type, atkTypes);
             if (eff == 0) return 0;
@@ -547,7 +613,8 @@ public class CoverageController : ControllerBase
                 }
             }
         }
-        bool win = myHp > 0 && oppHp <= 0;
+        // 规则：两回合内打不赢的都算打不过（即使拖到后期对方倒下也不算赢）
+        bool win = myHp > 0 && oppHp <= 0 && turns <= 2;
         return (win, turns, Math.Max(0, myHp) * 100.0 / myMaxHp, best);
     }
 

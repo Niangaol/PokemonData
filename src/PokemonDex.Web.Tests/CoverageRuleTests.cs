@@ -1,0 +1,102 @@
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace PokemonDex.Web.Tests;
+
+/// <summary>
+/// 打击面规则测试：两回合胜负规则、自定义努力值/性格/种族值覆盖。
+/// 数学期望值均按公式手算（攻击方皮卡丘 特攻种族50，等级50，十万伏特威力90 打 杰尼龟）。
+/// </summary>
+[Collection("api")]
+public class CoverageRuleTests(CustomWebApplicationFactory factory)
+{
+    private HttpClient Client => factory.CreateClient();
+
+    /// <summary>调打击面接口并取杰尼龟(no=7)目标的 MaxPct。</summary>
+    private async Task<double> SquirtleMaxPct(object extra)
+    {
+        var map = new Dictionary<string, object>
+        {
+            ["attackerNo"] = 25, ["moveNos"] = new List<int?> { 85 }, ["level"] = 50, ["atkPreset"] = "none",
+        };
+        foreach (var p in ((JsonElement)JsonSerializer.SerializeToElement(extra)).EnumerateObject())
+            map[p.Name] = p.Value;
+        var body = JsonSerializer.Serialize(map);
+        var resp = await Client.PostAsync("/api/battle/coverage",
+            new StringContent(body, Encoding.UTF8, "application/json"));
+        if (!resp.IsSuccessStatusCode)
+            Assert.Fail($"HTTP {(int)resp.StatusCode}: {await resp.Content.ReadAsStringAsync()} BODY={body}");
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        foreach (var t in doc.RootElement.GetProperty("targets").EnumerateArray())
+            if (t.GetProperty("no").GetInt32() == 7)
+                return t.GetProperty("maxPct").GetDouble();
+        return -1;
+    }
+
+    [Fact]
+    public async Task Coverage_CustomNature_ChangesDamage()
+    {
+        var baseline = await SquirtleMaxPct(new { });
+        var modest = await SquirtleMaxPct(new { atkNature = "modest" });   // 特攻 +10%
+        var adamant = await SquirtleMaxPct(new { atkNature = "adamant" }); // 特攻 -10%
+
+        // 手算（含本系1.5×克制2.0）：特攻70 → 伤害75/151=49.7；×1.1→55.6；×0.9→45.7
+        Assert.Equal(49.7, baseline);
+        Assert.Equal(55.6, modest);
+        Assert.Equal(45.7, adamant);
+    }
+
+    [Fact]
+    public async Task Coverage_CustomEvs_Apply()
+    {
+        var baseline = await SquirtleMaxPct(new { });
+        var withEv = await SquirtleMaxPct(new { atkEvs = new { spa = 252 } });
+        // 手算：252 特攻 → 特攻102 → 伤害108/151=71.5
+        Assert.Equal(49.7, baseline);
+        Assert.Equal(71.5, withEv);
+    }
+
+    [Fact]
+    public async Task Coverage_CustomBaseStats_Override()
+    {
+        var baseline = await SquirtleMaxPct(new { });
+        var overridden = await SquirtleMaxPct(new { atkBase = new { spa = 200 } });
+        // 手算：种族值覆盖为 200 → 特攻220 → 伤害231/151=153.0（一击超出100%）
+        Assert.Equal(49.7, baseline);
+        Assert.Equal(153.0, overridden);
+    }
+
+    [Fact]
+    public async Task Duel_TwoTurnRule_WeakAttackerLosesAll()
+    {
+        // 攻击/特攻种族值都被压到 5：两回合内不可能打倒任何目标 → 全部判负
+        var resp = await Client.PostAsync("/api/battle/coverage-duel", JsonBody(new
+        {
+            attackerNo = 25,
+            moveNos = new int?[] { 85 },
+            atkBase = new { atk = 5, spa = 5 },
+        }));
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        Assert.Equal(0, doc.RootElement.GetProperty("winCount").GetInt32());
+        Assert.True(doc.RootElement.GetProperty("total").GetInt32() > 0);
+    }
+
+    [Fact]
+    public async Task Duel_NormalAttacker_WinsSome()
+    {
+        // 皮卡丘十万伏特打水系杰尼龟：两回合内可倒 → 至少一场胜利
+        var resp = await Client.PostAsync("/api/battle/coverage-duel", JsonBody(new
+        {
+            attackerNo = 25,
+            moveNos = new int?[] { 85 },
+        }));
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        Assert.True(doc.RootElement.GetProperty("winCount").GetInt32() > 0);
+    }
+
+    private static StringContent JsonBody(object obj) =>
+        new(JsonSerializer.Serialize(obj), Encoding.UTF8, "application/json");
+}

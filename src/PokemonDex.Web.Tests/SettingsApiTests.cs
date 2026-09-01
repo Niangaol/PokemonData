@@ -91,6 +91,6 @@ public class SettingsApiTests(CustomWebApplicationFactory factory)
         using var doc = JsonDocument.Parse(r2);
         Assert.True(doc.RootElement.GetProperty("total").GetInt32() > 0);
         Assert.Contains(doc.RootElement.GetProperty("targets").EnumerateArray(),
-            t => t.GetProperty("NameZh").GetString() == "杰尼龟");
+            t => t.GetProperty("nameZh").GetString() == "杰尼龟");
     }
 }
