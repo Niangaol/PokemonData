@@ -228,6 +228,26 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
         Assert.Contains("连续攻击x3.17", d.GetProperty("mods").EnumerateArray().Select(m => m.GetString()!));
     }
 
+    // 努力值：攻击 252（+63 努力值量）→ Att=88 → core 36 → [30..36]
+    [Fact]
+    public void AtkEvs_252_BoostsDamage()
+    {
+        var d = Calc(r => r.AtkEvs = new Dictionary<string, int> { ["atk"] = 252 });
+        Assert.Equal(30, Num(d, "minDamage"));
+        Assert.Equal(36, Num(d, "maxDamage"));
+        Assert.Equal(88, Num(d, "atkUsed"));
+    }
+
+    // 防守方 HP252/防御252 → HP=126、防御=76 → [12..15]
+    [Fact]
+    public void DefEvs_ChangeBulk()
+    {
+        var d = Calc(r => r.DefEvs = new Dictionary<string, int> { ["hp"] = 252, ["def"] = 252 });
+        Assert.Equal(126, Num(d, "defenderMaxHp"));
+        Assert.Equal(12, Num(d, "minDamage"));
+        Assert.Equal(15, Num(d, "maxDamage"));
+    }
+
     // 变化招（威力 —）不参与伤害列表；不存在的招式返回 null
     [Fact]
     public void StatusOrUnknownMove_ReturnsNull()

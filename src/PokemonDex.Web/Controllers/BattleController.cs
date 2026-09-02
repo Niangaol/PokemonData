@@ -88,6 +88,9 @@ public class BattleController : ControllerBase
         public string? Item { get; set; }         // choice-band/choice-specs/life-orb/expert-belt/muscle-band/wise-glasses
         public string? Ability { get; set; }      // blaze/overgrow/torrent/swarm/adaptability/guts/solar-power
         public string? Nature { get; set; }       // adamant/modest/jolly/timid/naive/hasty/...
+        // 自定义努力值（可选）：hp/atk/def/spa/spd/spe → 0..252，未指定的项按 0 计
+        public Dictionary<string, int>? AtkEvs { get; set; }
+        public Dictionary<string, int>? DefEvs { get; set; }
     }
 
     [HttpPost("damage")]
@@ -120,14 +123,14 @@ public class BattleController : ControllerBase
         var eff = Effectiveness(chart, atkTypeEn, defTypesEn);
         var stab = A.types.Contains(moveTypeZh) ? 1.5 : 1.0;
 
-        // 能力值
+        // 能力值（努力值 EV/4 计入公式；未指定=0）
         double Att = category == "物理"
-            ? Math.Floor(A.atk * 2.0 * req.Level / 100) + 5
-            : Math.Floor(A.spa * 2.0 * req.Level / 100) + 5;
+            ? Math.Floor((2.0 * A.atk + EvQ(req.AtkEvs, "atk")) * req.Level / 100) + 5
+            : Math.Floor((2.0 * A.spa + EvQ(req.AtkEvs, "spa")) * req.Level / 100) + 5;
         double Dfd = category == "物理"
-            ? Math.Floor(Df.def * 2.0 * req.DefenderLevel / 100) + 5
-            : Math.Floor(Df.spd * 2.0 * req.DefenderLevel / 100) + 5;
-        double dhp = Math.Floor(Df.hp * 2.0 * req.DefenderLevel / 100) + req.DefenderLevel + 10;
+            ? Math.Floor((2.0 * Df.def + EvQ(req.DefEvs, "def")) * req.DefenderLevel / 100) + 5
+            : Math.Floor((2.0 * Df.spd + EvQ(req.DefEvs, "spd")) * req.DefenderLevel / 100) + 5;
+        double dhp = Math.Floor((2.0 * Df.hp + EvQ(req.DefEvs, "hp")) * req.DefenderLevel / 100) + req.DefenderLevel + 10;
 
         // 能力等级
         int atkBoost = category == "物理" ? req.AtkBoost : req.SpaBoost;
@@ -186,12 +189,16 @@ public class BattleController : ControllerBase
             effectivenessText = eff switch { 0 => "无效", <= 0.5 => "被抵抗", < 1 => "效果不好", 1 => "正常", < 2 => "效果拔群", _ => "效果绝佳" },
             mods,
             defenderMaxHp = dhp,
+            atkUsed = Math.Round(Att, 1), defUsed = Math.Round(Dfd, 1),
             minDamage = damages.Min(), maxDamage = damages.Max(), damages,
             hpPercentMin = Math.Round(damages.Min() / dhp * 100, 1),
             hpPercentMax = Math.Round(damages.Max() / dhp * 100, 1),
             guaranteedKo = damages.Min() >= dhp, possibleKo = damages.Max() >= dhp
         };
     }
+
+    static int EvQ(Dictionary<string, int>? evs, string stat)
+        => evs != null && evs.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 252) / 4 : 0;
 
     static bool critFlag; // 暂不实现道具会心
 

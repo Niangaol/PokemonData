@@ -6,6 +6,11 @@ const atkLv = ref(50), defLv = ref(50)
 const weather = ref(''), terrain = ref(''), item = ref(''), ability = ref(''), nature = ref('')
 const atkBoost = ref(0), spaBoost = ref(0), defBoost = ref(0), spdBoost = ref(0)
 const burned = ref(false), crit = ref(false)
+// 努力值分配（常显；默认为最常用的竞赛配置：攻方 H4/A252/S252，守方 H252+双防平分）
+const EV_NAMES = [['hp', 'HP'], ['atk', '攻击'], ['def', '防御'], ['spa', '特攻'], ['spd', '特防'], ['spe', '速度']]
+const atkEvs = ref({ hp: 4, atk: 252, def: 0, spa: 0, spd: 0, spe: 252 })
+const defEvs = ref({ hp: 252, atk: 0, def: 128, spa: 0, spd: 128, spe: 0 })
+const evTotal = e => Object.values(e).reduce((a, v) => a + (isNaN(+v) ? 0 : Math.max(0, +v)), 0)
 const results = ref([]), loading = ref(false)
 const tab = ref('damage')
 const teamText = ref(''), teamResult = ref(null), teamErr = ref('')
@@ -53,7 +58,8 @@ async function calc() {
     weather: weather.value || null, terrain: terrain.value || null,
     item: item.value || null, ability: ability.value || null, nature: nature.value || null,
     atkBoost: +atkBoost.value, spaBoost: +spaBoost.value, defBoost: +defBoost.value, spdBoost: +spdBoost.value,
-    attackerBurned: burned.value, crit: crit.value
+    attackerBurned: burned.value, crit: crit.value,
+    atkEvs: { ...atkEvs.value }, defEvs: { ...defEvs.value }
   }
   const outs = []
   for (const m of selMoves.value.slice(0, 4)) {
@@ -67,7 +73,7 @@ async function calc() {
   loading.value = false
 }
 watch(selMoves, v => { if (v.length > 4) selMoves.value = v.slice(0, 4) })
-watch([atk, def, selMoves, atkLv, defLv, weather, terrain, item, ability, nature, atkBoost, spaBoost, defBoost, spdBoost, burned, crit], calc, { deep: true })
+watch([atk, def, selMoves, atkLv, defLv, weather, terrain, item, ability, nature, atkBoost, spaBoost, defBoost, spdBoost, burned, crit, atkEvs, defEvs], calc, { deep: true })
 onMounted(load)
 async function importTeam() {
   teamErr.value = ''
@@ -138,6 +144,16 @@ const tc = t => TC[t] || '#9ca3af'
           <div class="row2">
             <label>性格 <select v-model="nature" style="color:#1f2430 !important;background:#fff;"><option value="">无修正</option><option value="adamant">固执 +攻-特攻</option><option value="modest">内敛 +特攻-攻</option><option value="jolly">爽朗 +速-特攻</option><option value="timid">胆小 +速-攻</option></select></label>
           </div>
+          <div class="ev-block">
+            <div class="ev-hd">努力值分配（已按最常用配置预填，可修改）
+              <span class="ev-total" :class="{ over: evTotal(atkEvs) > 508 }">合计 {{ evTotal(atkEvs) }}/508</span>
+            </div>
+            <div class="ev-grid">
+              <label v-for="[k, label] in EV_NAMES" :key="'ae' + k">{{ label }}
+                <input type="number" v-model.number="atkEvs[k]" min="0" max="252" step="4" />
+              </label>
+            </div>
+          </div>
           <div class="row2">
             <label>物防 <select v-model.number="defBoost" style="color:#1f2430 !important;background:#fff;"><option v-for="b in [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6]" :key="'d'+b" :value="b">{{ b > 0 ? '+' : '' }}{{ b }}</option></select></label>
             <label>特防 <select v-model.number="spdBoost" style="color:#1f2430 !important;background:#fff;"><option v-for="b in [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6]" :key="'spd'+b" :value="b">{{ b > 0 ? '+' : '' }}{{ b }}</option></select></label>
@@ -155,6 +171,16 @@ const tc = t => TC[t] || '#9ca3af'
           </div>
           <div v-if="def" class="def-info">
             <span v-for="t in (def.types || '').split(',').filter(Boolean)" :key="t" class="chip" :style="{ background: tc(t) }">{{ t }}</span>
+          </div>
+          <div v-if="def" class="ev-block">
+            <div class="ev-hd">努力值分配（已按常见耐久配置预填）
+              <span class="ev-total" :class="{ over: evTotal(defEvs) > 508 }">合计 {{ evTotal(defEvs) }}/508</span>
+            </div>
+            <div class="ev-grid">
+              <label v-for="[k, label] in EV_NAMES" :key="'de' + k">{{ label }}
+                <input type="number" v-model.number="defEvs[k]" min="0" max="252" step="4" />
+              </label>
+            </div>
           </div>
           <div class="hint" v-if="!def">选择防守方开始计算</div>
         </div>
@@ -174,6 +200,7 @@ const tc = t => TC[t] || '#9ca3af'
               <span class="big">{{ r.minDamage }} ~ {{ r.maxDamage }}</span>
               <span class="pct">{{ r.hpPercentMin }}% ~ {{ r.hpPercentMax }}%</span>
               <span class="hp">对方 HP {{ r.defenderMaxHp }}</span>
+              <span class="hp">攻方输出 {{ r.atkUsed }} · 守方防御 {{ r.defUsed }}</span>
             </div>
             <div class="bar-row">
               <div class="track big"><div class="fill" :class="{ ko: r.maxDamage >= r.defenderMaxHp }" :style="{ width: Math.min(100, r.maxDamage / r.defenderMaxHp * 100) + '%' }"></div></div>
@@ -215,6 +242,13 @@ const tc = t => TC[t] || '#9ca3af'
 .def-info { display: flex; gap: 6px; margin-top: 6px; }
 .chip { color: #fff; font-size: 11px; padding: 2px 10px; border-radius: 999px; }
 .hint, .empty, .loading { color: #9ca3af; text-align: center; padding: 40px; font-size: 14px; }
+.ev-block { margin: 8px 0 4px; padding: 10px; background: #f8fafc; border-radius: 8px; }
+.ev-hd { font-size: 12px; font-weight: 700; color: #4b5563; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ev-total { font-weight: 700; color: #16a34a; }
+.ev-total.over { color: #dc2626; }
+.ev-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.ev-grid label { font-size: 11px; color: #4b5563; display: flex; flex-direction: column; gap: 3px; align-items: center; }
+.ev-grid input { width: 100%; padding: 5px 4px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; color: #1f2430 !important; background: #fff; text-align: center; }
 .result-pane { display: flex; flex-direction: column; gap: 12px; }
 .results { display: flex; flex-direction: column; gap: 10px; }
 .result { background: #fff; border-radius: 14px; padding: 14px 16px; box-shadow: 0 1px 4px rgba(0,0,0,.07); }
