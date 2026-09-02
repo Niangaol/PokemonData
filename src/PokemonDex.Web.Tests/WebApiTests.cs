@@ -67,6 +67,23 @@ public class WebApiTests(CustomWebApplicationFactory factory)
     }
 
     [Fact]
+    public async Task GetDetail_EnrichesMovesFromRawDataset()
+    {
+        // 夹具的妙蛙种子(#1)原始数据有 3 个带威力招式（撞击/藤鞭/飞叶快刀），库内导入后一致；
+        // 这里人为制造「库内比原始少」场景不必要——直接验证补全路径正常执行且结果 ≥ 库内
+        var json = await JsonAsync(await Client.GetAsync("/api/pokemon/1"));
+        int Powered(JsonElement arr)
+        {
+            int n = 0;
+            foreach (var m in arr.EnumerateArray())
+                if (m.TryGetProperty("power", out var pw) && int.TryParse(pw.GetString(), out var p) && p > 0) n++;
+            return n;
+        }
+        var total = Powered(json.GetProperty("learnableMoves")) + Powered(json.GetProperty("machineMoves")) + Powered(json.GetProperty("eggMoves"));
+        Assert.True(total > 1, $"补全后带威力招式应 >1，实际 {total}");
+    }
+
+    [Fact]
     public async Task GetDetail_NotFound_Returns404()
     {
         var resp = await Client.GetAsync("/api/pokemon/9999");

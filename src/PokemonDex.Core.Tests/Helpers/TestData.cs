@@ -266,10 +266,12 @@ public static class TestData
                 new
                 {
                     form = "一般",
-                    data = new[]
+                    data = new object[]
                     {
                         new { level = "1", name = "撞击", type = "一般", category = "物理", power = "40", accuracy = "100", pp = "35" },
                         new { level = "5", name = "叫声", type = "一般", category = "变化", power = "—", accuracy = "100", pp = "40" },
+                        new { level = "7", name = "藤鞭", type = "草", category = "物理", power = "45", accuracy = "100", pp = "25" },
+                        new { level = "20", name = "飞叶快刀", type = "草", category = "物理", power = "55", accuracy = "95", pp = "25" },
                     }
                 }
             },
