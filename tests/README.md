@@ -10,7 +10,7 @@ powershell -ExecutionPolicy Bypass -File tests\run_all.ps1
 | 层 | 内容 | 入口 |
 |---|---|---|
 | L1 构建 | `dotnet build` 全解决方案（含 Web）；`npm run build` 前端 | run_all.ps1 |
-| L2 Core 单测 | 导入/同步（含回滚路径）/仓储/用户存储/AI，共 58 例 | `src/PokemonDex.Core.Tests` |
+| L2 Core 单测 | 导入/同步（含回滚路径）/仓储/用户存储/AI/弹性重试，共 70 例 | `src/PokemonDex.Core.Tests` |
 | L3 伤害计算单测 | 直接静态调 `BattleController.DamageCore`：克制/免疫/STAB/性格/道具/特性/天气/场地/灼伤/暴击/能力变化/多段/随机区间，40 例之一部分 | `src/PokemonDex.Web.Tests/DamageCalcTests` |
 | L4 API 集成测试 | `WebApplicationFactory` 进程内起完整 API，断言 HTTP 契约与 JSON 形状（含详情页种族值非零回归） | `src/PokemonDex.Web.Tests/WebApiTests` |
 | L5 真实进程冒烟 + UI E2E | `smoke_api.py` 自起真实后端打 14 项检查；`e2e_ui.js` chromium 走查前端 8 项 | `tests/` |

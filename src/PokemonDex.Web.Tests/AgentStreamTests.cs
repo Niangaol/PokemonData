@@ -66,6 +66,86 @@ public class AgentStreamTests
         Assert.DoesNotContain(outs, o => !o.Think && o.Text.Length > 0);
     }
 
+    // ---- 工具调用解析：三种格式 ----
+
+    [Fact]
+    public void ExtractToolCalls_StandardFormat()
+    {
+        var calls = ChatController.ExtractToolCalls("我先查询。<tool>{\"name\":\"get_pokemon\",\"args\":{\"no\":6}}</tool>然后计算。");
+        Assert.Single(calls);
+        Assert.Equal("get_pokemon", calls[0].Name);
+        Assert.Equal(6, calls[0].Args.GetProperty("no").GetInt32());
+    }
+
+    [Fact]
+    public void ExtractToolCalls_HermesJsonFormat()
+    {
+        // 云端模型的原生 tool_call 格式（JSON arguments）
+        var text = """
+            <tool_call>
+            {"name": "calc_damage", "arguments": {"attackerNo": 6, "moveNo": 52, "defenderNo": 9}}
+            </tool_call>
+            """;
+        var calls = ChatController.ExtractToolCalls(text);
+        Assert.Single(calls);
+        Assert.Equal("calc_damage", calls[0].Name);
+        Assert.Equal(52, calls[0].Args.GetProperty("moveNo").GetInt32());
+    }
+
+    [Fact]
+    public void ExtractToolCalls_XmlParameterFormat()
+    {
+        // 实测用户截图中模型输出的 XML 参数式
+        var text = """
+            <tool_call>
+            <function=get_pokemon>
+            <parameter=no>
+            6
+            </parameter>
+            </function>
+            </tool_call>
+            <tool_call>
+            <function=search_move>
+            <parameter=q>
+            日光术
+            </parameter>
+            </function>
+            </tool_call>
+            """;
+        var calls = ChatController.ExtractToolCalls(text);
+        Assert.Equal(2, calls.Count);
+        Assert.Equal("get_pokemon", calls[0].Name);
+        Assert.Equal("6", calls[0].Args.GetProperty("no").GetString()); // XML 参数式产出字符串值
+        Assert.Equal("search_move", calls[1].Name);
+        Assert.Equal("日光术", calls[1].Args.GetProperty("q").GetString());
+    }
+
+    [Fact]
+    public void ExtractToolCalls_FlatArgsAndMalformed()
+    {
+        // 扁平参数 + 缺右括号，均应容错
+        var calls = ChatController.ExtractToolCalls("<tool>{\"name\":\"get_pokemon\",\"no\":25}</tool>");
+        Assert.Single(calls);
+        Assert.Equal(25, calls[0].Args.GetProperty("no").GetInt32());
+
+        var calls2 = ChatController.ExtractToolCalls("<tool_call>{\"name\":\"get_move\",\"args\":{\"no\":85}</tool_call>");
+        Assert.Single(calls2);
+        Assert.Equal("get_move", calls2[0].Name);
+        Assert.Equal(85, calls2[0].Args.GetProperty("no").GetInt32());
+    }
+
+    [Fact]
+    public void ExtractToolCalls_MixedWithText_AndNoFalsePositive()
+    {
+        var text = "分析：<tool>{\"name\":\"type_effect\",\"args\":{\"atkType\":\"电\",\"defTypes\":[\"水\"]}}</tool>结论。";
+        var calls = ChatController.ExtractToolCalls(text);
+        Assert.Single(calls);
+        Assert.Equal("type_effect", calls[0].Name);
+
+        // 无工具调用的普通文本
+        Assert.Empty(ChatController.ExtractToolCalls("普通回答，没有调用。"));
+    }
+
     // AI 工具 calc_coverage 的结果应写入打击面缓存（数据更新清空后重算）
     [Fact]
     public void CalcCoverage_Result_PersistedToCache()

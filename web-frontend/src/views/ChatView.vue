@@ -63,7 +63,9 @@ async function send() {
 
   try {
     await api.chatStream(
-      messages.value.filter(m => m.content).slice(0, -1),
+      // 先切掉末尾的 assistant 占位消息（content 为空），再过滤——
+      // 反过来写会把用户最新提问一起裁掉，导致模型看不到问题
+      messages.value.slice(0, -1).filter(m => m.content),
       model.value,
       (ev) => {
         if (ev.type === 'thinking') assistant.thinking += ev.text

@@ -32,7 +32,10 @@ PokemonDex 是一款基于 **.NET 8 + WPF + SQLite** 的 Windows 原生桌面宝
 ## 快速开始（Web 版）
 
 ```bash
-# 1. 启动后端 API（端口 5000，首次自动导入数据）
+# 0. 一键启动（后端 5000 + 前端 5173，各开一个独立窗口；脚本内写死了本机绝对路径）
+start-services.bat
+
+# 1. 或手动启动后端 API（端口 5000，首次自动导入数据）
 cd src/PokemonDex.Web && dotnet run
 
 # 2. 启动前端（另一个终端，端口 5173）
@@ -48,7 +51,8 @@ open http://localhost:5173
 - `src/PokemonDex.Web` — ASP.NET Core Web API
 - `web-frontend` — Vue 3 + Vite 前端
 - `src/PokemonDex.App` — 旧 WPF 原生版（已弃用，保留参考）
-- `src/PokemonDex.Core.Tests` — 单元测试 55 个
+- `src/PokemonDex.Core.Tests` — 单元测试 70 个
+- `src/PokemonDex.Web.Tests` — API 集成测试（WebApplicationFactory 进程内：伤害计算/打击面/agent 工具与流式/Web API 与设置接口契约）
 
 ## 交付物
 
@@ -57,7 +61,7 @@ open http://localhost:5173
 
 ## 验证结果
 
-- [x] Core 单元测试 **55/55 通过**
+- [x] Core 单元测试 **70/70 通过**
 - [x] WPF 桌面端真机启动成功（响应正常，内存 180MB）
 - [x] 自动导入 1025 只宝可梦（DB 约 28MB）
 - [x] 列表虚拟化，显示 "共 1025 只宝可梦"

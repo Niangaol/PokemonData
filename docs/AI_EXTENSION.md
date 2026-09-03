@@ -78,17 +78,20 @@ public interface IAssistantProvider
 Core 提供 `AddPokemonDexCore` 扩展（`Microsoft.Extensions.DependencyInjection`）：
 
 ```csharp
-services.AddPokemonDexCore(options =>
-{
-    options.DataRoot = envDataRoot;      // 可选
-    options.DatabasePath = dbPath;       // 可选
-    options.OllamaBaseUrl = "http://127.0.0.1:11434"; // 可选
-});
+services.AddPokemonDexCore(
+    dataRoot: envDataRoot,               // 可选，缺省按 POKEMON_DATA_DIR / 程序目录 data 解析
+    connectionString: dbConn,            // 可选，缺省按 POKEMON_DB_PATH / %LOCALAPPDATA% 解析
+    ollamaBaseUrl: "http://127.0.0.1:11434"); // 可选
 ```
 
-默认注册：`IAssistantProvider → OllamaAssistantProvider`。
+默认注册：`IAssistantProvider → RoutingAssistantProvider`——按 `app_settings.ai_provider` 路由：
+`ollama`（默认，本地）或 `stepfun`（云端 OpenAI 兼容，读 `ai_api_key` / `ai_base_url` / `ai_model`），切换无需重启。
+OpenAI 兼容实现已内置（`OpenAiCompatibleProvider`），无需再手写。
 
 ### 换成 OpenAI（OpenAI SDK / HTTP）
+
+> 内置的 `OpenAiCompatibleProvider` 是通用 OpenAI 兼容客户端：把 `ai_base_url`
+> 指向任意 OpenAI 规范端点即可直接用；本节仅供需要完全自定义时参考。
 
 ```csharp
 // 自定义实现 IAssistantProvider
@@ -109,6 +112,12 @@ services.AddSingleton<IAssistantProvider>(sp => new OpenAiAssistantProvider(
 ---
 
 ## 4. 预留：自然语言 → SQL 查询（MVP 未启用）
+
+> 状态更新：该方向已通过 **agent 工具调用** 落地——`ChatController` 内置 9 个工具
+> （`search_pokemon` / `get_pokemon` / `search_move` / `get_move` / `search_ability` /
+> `calc_damage` / `calc_coverage` / `speed_tiers` / `type_effect`），解析模型输出中的
+> `<tool>` 标签执行并回填结果，未采用本节的 `INaturalLanguageQueryService` 草案。
+> 本节保留作设计参考。
 
 目标：用户输入「火系且速度 > 100 的宝可梦」这类自然语言，应用把它转成结构化筛选并执行。
 
@@ -160,21 +169,20 @@ Ollama 提供 `POST /api/embed`（或 `POST /api/embeddings`）生成文本向�
 可将宝可梦描述/名字预计算向量存入本地（建议表 `embeddings`），查询时对用户输入做向量相似度检索，
 实现「描述像 XX 的宝可梦」这类模糊语义搜索。MVP 不启用。
 
-### 5.2 对话持久化
+### 5.2 对话持久化（已实现）
 
-当前聊天记录仅存于内存。建议新增表：
+聊天记录已持久化到 SQLite（建表见 `PokemonDex.Core.Data.AppDbContext`），实际表结构与草案略有出入——
+以思考流字段 `thinking` 取代了 `model` 列：
 
 ```sql
 CREATE TABLE IF NOT EXISTS chat_messages (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    role        TEXT NOT NULL,           -- user | assistant | system
-    content     TEXT NOT NULL,
-    model       TEXT,
-    created_at  TEXT NOT NULL
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    role       TEXT NOT NULL,           -- user | assistant | system
+    content    TEXT NOT NULL,
+    thinking   TEXT,
+    created_at TEXT NOT NULL
 );
 ```
 
-在 `IAssistantProvider.ChatStreamAsync` 外层由应用层持久化（提供者保持无状态），
-重启应用后可恢复历史会话。
-
-<!-- TODO(t4): 交付时核实 上述扩展是否随 MVP 启用，未启用则保持占位说明 -->
+由应用层（`PokemonDex.Web.Controllers.ChatController`）负责读写：进入聊天页加载历史、
+发送后替换保存全部记录；提供者保持无状态，重启应用后可恢复历史会话。

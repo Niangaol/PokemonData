@@ -31,6 +31,9 @@ public class ChatController : ControllerBase
         8. speed_tiers {"no":25} → 该宝可梦 50 级速度线（满速/极速/0速）与全图鉴排名
         9. type_effect {"atkType":"电","defTypes":["水","飞行"]} → 属性相性倍数
         规则：数值必须来自工具结果；谁更快用 speed_tiers；一群目标用什么招用 calc_coverage；闲聊不需要工具就直接回答。
+        重要：工具调用格式只有上面这一种 &lt;tool&gt;{...}&lt;/tool&gt;，禁止使用 &lt;tool_call&gt; 等任何其他格式。
+        用户常用俗称缩写（如「Y喷」=喷火龙Mega Y、「X喷」=喷火龙Mega X、「日光术」可能指日光束），
+        不确定就先用 search_pokemon / search_move 查证，查无此名再换关键词。
         """;
 
     public ChatController(IAssistantProvider assistant, PokemonDex.Core.Store.DerivedStore? derived = null)
@@ -138,37 +141,22 @@ public class ChatController : ControllerBase
                 }
 
                 var text = content.ToString();
-                var toolMatches = System.Text.RegularExpressions.Regex.Matches(
-                    text, @"<tool>\s*(.*?)\s*</tool>",
-                    System.Text.RegularExpressions.RegexOptions.Singleline);
-                if (toolMatches.Count == 0)
+                var calls = ExtractToolCalls(text);
+                if (calls.Count == 0)
                 {
-                    // 最终回答，但剥离可能混入的 tool 标签
-                    var cleaned = System.Text.RegularExpressions.Regex.Replace(text, @"<tool>.*?</tool>", "", System.Text.RegularExpressions.RegexOptions.Singleline).Trim();
+                    // 最终回答，但剥离可能混入的 tool 标签（兼容两种格式）
+                    var cleaned = System.Text.RegularExpressions.Regex.Replace(text, @"<tool>.*?</tool>", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+                    cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"<tool_call>.*?</tool_call>", "", System.Text.RegularExpressions.RegexOptions.Singleline).Trim();
                     if (cleaned != text.Trim()) { await Sse(new { type = "clear_content" }); await Sse(new { type = "content", text = cleaned }); }
                     break;
                 }
 
                 // 一轮内可包含多个工具调用，逐个执行并把结果回给模型
                 convo.Add(new ChatMessage("assistant", text));
-                foreach (System.Text.RegularExpressions.Match toolMatch in toolMatches)
+                foreach (var (callName, callArgs) in calls)
                 {
-                    // 小模型写的标签常见问题：漏右括号、多右括号、参数没嵌套在 args 里（扁平格式），这里逐个兜底
-                    var el = TryParseFlexibleJson(toolMatch.Groups[1].Value.Trim());
-                    if (el == null || el.Value.ValueKind != JsonValueKind.Object) continue;
-                    string? name = null;
-                    JsonElement argsEl = default;
-                    if (el.Value.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String)
-                        name = nameEl.GetString();
-                    if (name == null) continue;
-                    if (el.Value.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object)
-                        argsEl = a;
-                    else
-                        argsEl = el.Value; // 扁平格式：name 与参数平级
-                    if (string.IsNullOrEmpty(name)) continue;
-
-                    await Sse(new { type = "tool", name, args = argsEl });
-                    var result = ExecuteTool(name, argsEl);
+                    await Sse(new { type = "tool", name = callName, args = callArgs });
+                    var result = ExecuteTool(callName, callArgs);
                     convo.Add(new ChatMessage("tool", result));
                 }
                 // 清掉本轮已推的 content，下轮重新输出最终答案
@@ -187,6 +175,78 @@ public class ChatController : ControllerBase
     {
         await Response.WriteAsync("data: " + JsonSerializer.Serialize(obj) + "\n\n", HttpContext.RequestAborted);
         await Response.Body.FlushAsync(HttpContext.RequestAborted);
+    }
+
+    internal sealed record ToolCallEx(string Name, JsonElement Args);
+
+    /// <summary>
+    /// 从模型输出提取工具调用，兼容三种写法：
+    /// 1. 本项目格式 <tool>{"name":"x","args":{...}}</tool>
+    /// 2. Hermes 原生 <tool_call>{"name":"x","arguments":{...}}</tool_call>
+    /// 3. XML 参数式 <tool_call><function=x><parameter=k>v</parameter>...</function></tool_call>
+    /// 同轮多个调用全部提取；JSON 容错（扁平参数/缺右括号）。
+    /// </summary>
+    internal static List<ToolCallEx> ExtractToolCalls(string text)
+    {
+        var result = new List<ToolCallEx>();
+        var seen = new HashSet<string>();
+
+        void Add(string name, JsonElement args)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var key = name + "|" + args.ToString();
+            if (seen.Add(key)) result.Add(new ToolCallEx(name, args));
+        }
+
+        bool TryFromJson(string raw)
+        {
+            var el = TryParseFlexibleJson(raw);
+            if (el == null || el.Value.ValueKind != JsonValueKind.Object) return false;
+            var obj = el.Value;
+            string? name = null;
+            var args = default(JsonElement);
+            var hasArgs = false;
+            if (obj.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String)
+            {
+                name = n.GetString();
+                if (obj.TryGetProperty("args", out var a1) && a1.ValueKind == JsonValueKind.Object) { args = a1; hasArgs = true; }
+                else if (obj.TryGetProperty("arguments", out var a2) && a2.ValueKind == JsonValueKind.Object) { args = a2; hasArgs = true; }
+                else { args = obj; hasArgs = true; } // 扁平格式：name 与参数平级
+            }
+            else if (obj.TryGetProperty("function", out var fn) && fn.ValueKind == JsonValueKind.Object)
+            {
+                if (fn.TryGetProperty("name", out var n2) && n2.ValueKind == JsonValueKind.String)
+                    name = n2.GetString();
+                if (fn.TryGetProperty("arguments", out var a3) && a3.ValueKind == JsonValueKind.Object) { args = a3; hasArgs = true; }
+            }
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            Add(name, hasArgs ? args : JsonSerializer.SerializeToElement(new { }));
+            return true;
+        }
+
+        foreach (System.Text.RegularExpressions.Match m in
+                 System.Text.RegularExpressions.Regex.Matches(text, @"<tool>\s*(.*?)\s*</tool>",
+                     System.Text.RegularExpressions.RegexOptions.Singleline))
+            TryFromJson(m.Groups[1].Value.Trim());
+
+        foreach (System.Text.RegularExpressions.Match m in
+                 System.Text.RegularExpressions.Regex.Matches(text, @"<tool_call>\s*(.*?)\s*</tool_call>",
+                     System.Text.RegularExpressions.RegexOptions.Singleline))
+        {
+            var inner = m.Groups[1].Value.Trim();
+            if (TryFromJson(inner)) continue;
+            // XML 参数式：<function=名字><parameter=k>v</parameter>...</function>
+            var fn = System.Text.RegularExpressions.Regex.Match(inner, @"<function\s*=\s*([\w]+)\s*>");
+            if (!fn.Success) continue;
+            var name = fn.Groups[1].Value;
+            var dict = new Dictionary<string, string>();
+            foreach (System.Text.RegularExpressions.Match pm in
+                     System.Text.RegularExpressions.Regex.Matches(inner, @"<parameter\s*=\s*([\w]+)\s*>(.*?)</parameter>",
+                         System.Text.RegularExpressions.RegexOptions.Singleline))
+                dict[pm.Groups[1].Value] = pm.Groups[2].Value.Trim();
+            Add(name, JsonSerializer.SerializeToElement(dict));
+        }
+        return result;
     }
 
     /// <summary>容错解析模型输出的 JSON：原样 → 补右括号 → 删多余右括号，逐个尝试。</summary>
