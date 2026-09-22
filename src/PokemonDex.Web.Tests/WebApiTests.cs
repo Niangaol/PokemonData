@@ -209,7 +209,7 @@ public class WebApiTests(CustomWebApplicationFactory factory)
         Assert.Contains(items.EnumerateArray(), m => m.GetProperty("nameZh").GetString() == "撞击");
     }
 
-    // HTTP 层的基线伤害：小火龙 撞击 → 皮卡丘 = [20..24]
+    // HTTP 层的基线伤害：小火龙 撞击 → 皮卡丘 = [19..23]（SP 模型）
     [Fact]
     public async Task BattleDamage_ReturnsRange()
     {
@@ -217,8 +217,8 @@ public class WebApiTests(CustomWebApplicationFactory factory)
             JsonBody(new { attackerNo = 4, defenderNo = 25, moveNo = 33 }));
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
         var json = await JsonAsync(resp);
-        Assert.Equal(20, json.GetProperty("minDamage").GetInt32());
-        Assert.Equal(24, json.GetProperty("maxDamage").GetInt32());
+        Assert.Equal(19, json.GetProperty("minDamage").GetInt32());
+        Assert.Equal(23, json.GetProperty("maxDamage").GetInt32());
     }
 
     [Fact]

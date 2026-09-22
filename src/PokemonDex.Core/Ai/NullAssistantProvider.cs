@@ -3,10 +3,10 @@ using PokemonDex.Core.Models;
 
 namespace PokemonDex.Core.Ai;
 
-/// <summary>占位提供者：Ollama 未配置/未连接时的兜底，返回固定文案。</summary>
+/// <summary>未配置云端 Key 时的兜底提供者：固定文案，不抛异常。</summary>
 public class NullAssistantProvider : IAssistantProvider
 {
-    private const string OfflineMessage = "Ollama 未连接，请先启动 ollama serve 并拉取模型。";
+    private const string OfflineMessage = "未配置 AI 服务：请到「设置 → AI 助手」填写 API Key 后保存。";
 
     public Task<bool> IsAvailableAsync(CancellationToken ct = default)
         => Task.FromResult(false);
@@ -16,6 +16,7 @@ public class NullAssistantProvider : IAssistantProvider
 
     public async IAsyncEnumerable<ChatChunk> ChatStreamAsync(
         IReadOnlyList<ChatMessage> messages, string? model = null,
+        IReadOnlyList<ToolDefinition>? tools = null,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         await Task.Yield();
@@ -24,12 +25,13 @@ public class NullAssistantProvider : IAssistantProvider
     }
 
     public Task<AssistantReply> ChatAsync(
-        IReadOnlyList<ChatMessage> messages, string? model = null, CancellationToken ct = default)
+        IReadOnlyList<ChatMessage> messages, string? model = null,
+        IReadOnlyList<ToolDefinition>? tools = null, CancellationToken ct = default)
         => Task.FromResult(new AssistantReply
         {
             Content = OfflineMessage,
             Model = model,
             Success = false,
-            Error = "Ollama 未连接"
+            Error = "未配置 API Key"
         });
 }

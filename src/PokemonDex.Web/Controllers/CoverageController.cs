@@ -26,12 +26,12 @@ public class CoverageController : ControllerBase
         public int AttackerForm { get; set; } = 0;
         public List<int?> MoveNos { get; set; } = new();
         public int Level { get; set; } = 50;
-        public string AtkPreset { get; set; } = "max";      // max=252+10%性格, none=0
-        public string DefPreset { get; set; } = "bulky";    // hp252=252HP, none=0全0
+        public string AtkPreset { get; set; } = "max";      // max=攻击项 SP32（+10% 性格语义保留）, none=0
+        public string DefPreset { get; set; } = "bulky";    // hp32=HP32, none=全 0
         public string? Weather { get; set; }
         public int AtkBoost { get; set; } = 0;
         // 自定义攻击方配置（可选，优先于 preset）
-        public Dictionary<string, int>? AtkEvs { get; set; }    // hp/atk/def/spa/spd/spe → 0..252
+        public Dictionary<string, int>? AtkSp { get; set; }    // hp/atk/def/spa/spd/spe → 0..32（SP）
         public string? AtkNature { get; set; }                   // adamant/modest/jolly/timid/bold/impish/calm/careful/naive/hasty
         public Dictionary<string, int>? AtkBase { get; set; }    // 覆盖种族值
     }
@@ -125,17 +125,18 @@ public class CoverageController : ControllerBase
         return _champ;
     }
 
-    static int EvBonus(string preset, string stat) => preset switch
+    /// <summary>预设 → 各项 SP（Champions：总预算 66、单项上限 32）。</summary>
+    static int SpBonus(string preset, string stat) => preset switch
     {
-        "hp252" when stat == "hp" => 63,
-        "bulky" when stat == "hp" => 63,
-        "bulky" when stat is "def" or "spd" => 63,
-        "physwall" when stat is "hp" or "def" => 63,
-        "spcwall" when stat is "hp" or "spd" => 63,
-        "physical" when stat is "hp" or "atk" => 63,
-        "special" when stat is "hp" or "spa" => 63,
-        "speedy" when stat is "hp" or "speed" => 63,
-        "max" when stat is "atk" or "spa" => 63,
+        "hp32" when stat == "hp" => 32,
+        "bulky" when stat == "hp" => 32,
+        "bulky" when stat is "def" or "spd" => 17,
+        "physwall" when stat is "hp" or "def" => 32,
+        "spcwall" when stat is "hp" or "spd" => 32,
+        "physical" when stat is "hp" or "atk" => 32,
+        "special" when stat is "hp" or "spa" => 32,
+        "speedy" when stat is "hp" or "speed" => 32,
+        "max" when stat is "atk" or "spa" => 32,
         _ => 0
     };
 
@@ -144,9 +145,9 @@ public class CoverageController : ControllerBase
            : (evs != null ? JsonSerializer.Serialize(evs) : "-") + "|" + (nature ?? "-") + "|" + (baseOver != null ? JsonSerializer.Serialize(baseOver) : "-");
 
     // ---- 自定义努力值/性格/种族值 ----
-    // EvOf：自定义努力值（0-252 → /4 贡献）；未指定返回 -1，由调用方回落到 preset
-    static int EvOf(Dictionary<string, int>? evs, string stat)
-        => evs != null && evs.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 252) / 4 : -1;
+    // SpOf：自定义 SP（0-32，公式槽位为 SP×2）；未指定返回 -1，由调用方回落到 preset
+    static int SpOf(Dictionary<string, int>? spMap, string stat)
+        => spMap != null && spMap.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 32) : -1;
 
     static int BaseOf(Dictionary<string, int>? over, int fallback, string stat)
         => over != null && over.TryGetValue(stat, out var v) ? v : fallback;
@@ -171,11 +172,11 @@ public class CoverageController : ControllerBase
     }
 
     /// <summary>Stat 的自定义版：努力值/性格可被请求参数逐项覆盖，未指定回落 preset。</summary>
-    static int StatEx(int b, int L, string preset, string stat, Dictionary<string, int>? evs, string? nature)
+    static int StatEx(int b, int L, string preset, string stat, Dictionary<string, int>? spMap, string? nature)
     {
-        var ev = EvOf(evs, stat);
-        if (ev < 0) ev = EvBonus(preset, stat);
-        int v = (int)Math.Floor((2.0 * b + 31 + ev) * L / 100.0) + 5;
+        var sp = SpOf(spMap, stat);
+        if (sp < 0) sp = SpBonus(preset, stat);
+        int v = (int)Math.Floor((2.0 * b + 31 + sp * 2) * L / 100.0) + 5;
         // 保留旧语义：max 预设 = 满努力 + 攻/特攻 10% 提升（除非显式指定性格）
         var mul = nature != null ? NatureMul(nature, stat)
             : preset == "max" && stat is "atk" or "spa" ? 1.1 : 1.0;
@@ -222,7 +223,7 @@ public class CoverageController : ControllerBase
     {
         var L = req.Level <= 0 ? 50 : req.Level;
         var cacheKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
-            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkEvs, req.AtkNature, req.AtkBase));
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkSp, req.AtkNature, req.AtkBase));
         var cachedJson = _derived.GetCoverage(cacheKey);
         if (cachedJson != null) return Content(cachedJson, "application/json");
 
@@ -309,7 +310,7 @@ public class CoverageController : ControllerBase
         var targets = new List<Target>();
         void FightTarget(int no, int formIdx, string name, string types, int hpB, int defB, int spdB)
         {
-            int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
+            int hp = (int)((2.0 * hpB + 31 + SpBonus(req.DefPreset, "hp") * 2) * L / 100.0) + L + 10;
             string defP = req.DefPreset;
             int def = Stat(defB, L, defP, "def", 1.0);
             int spd = Stat(spdB, L, defP, "spd", 1.0);
@@ -319,7 +320,7 @@ public class CoverageController : ControllerBase
             {
                 bool isPhys = mv.Category == "物理";
                 int atkStat = StatEx(BaseOf(req.AtkBase, isPhys ? atkBase.atk : atkBase.spa, isPhys ? "atk" : "spa"),
-                    L, req.AtkPreset, isPhys ? "atk" : "spa", req.AtkEvs, req.AtkNature);
+                    L, req.AtkPreset, isPhys ? "atk" : "spa", req.AtkSp, req.AtkNature);
                 if (req.AtkBoost > 0) atkStat = (int)Math.Floor(atkStat * (2.0 + req.AtkBoost) / 2.0);
                 else if (req.AtkBoost < 0) atkStat = (int)Math.Floor(atkStat * 2.0 / (2.0 - req.AtkBoost));
                 int dStat = isPhys ? def : spd;
@@ -392,7 +393,7 @@ public class CoverageController : ControllerBase
         };
         // 打击面结果持久化：相同配置直接读库，数据更新时统一清空重算
         var covKey = DerivedStore.CoverageKey("web-cov", req.AttackerNo, req.AttackerForm,
-            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkEvs, req.AtkNature, req.AtkBase));
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkSp, req.AtkNature, req.AtkBase));
         var json = JsonSerializer.Serialize(response, CamelJson);
         _derived.SetCoverage(covKey, json);
         return Content(json, "application/json");
@@ -400,8 +401,8 @@ public class CoverageController : ControllerBase
 
     static int Stat(int b, int L, string preset, string stat, double nature)
     {
-        int ev = EvBonus(preset, stat);
-        int v = (int)Math.Floor((2.0 * b + 31 + ev) * L / 100.0) + 5;
+        int sp = SpBonus(preset, stat);
+        int v = (int)Math.Floor((2.0 * b + 31 + sp * 2) * L / 100.0) + 5;
         return (int)Math.Floor(v * nature);
     }
 
@@ -436,7 +437,7 @@ public class CoverageController : ControllerBase
         public string? Weather { get; set; }
         public int AtkBoost { get; set; } = 0;
         // 自定义攻击方配置（可选，优先于 preset）
-        public Dictionary<string, int>? AtkEvs { get; set; }
+        public Dictionary<string, int>? AtkSp { get; set; }
         public string? AtkNature { get; set; }
         public Dictionary<string, int>? AtkBase { get; set; }
     }
@@ -448,7 +449,7 @@ public class CoverageController : ControllerBase
     {
         var L = req.Level <= 0 ? 50 : req.Level;
         var cacheKey = DerivedStore.CoverageKey("web-duel", req.AttackerNo, req.AttackerForm,
-            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkEvs, req.AtkNature, req.AtkBase));
+            string.Join(",", req.MoveNos), L, req.AtkPreset, req.DefPreset, req.Weather ?? "", req.AtkBoost, AtkCustomPart(req.AtkSp, req.AtkNature, req.AtkBase));
         var cachedJson = _derived.GetCoverage(cacheKey);
         if (cachedJson != null) return Content(cachedJson, "application/json");
 
@@ -504,18 +505,18 @@ public class CoverageController : ControllerBase
         var champ = Champions();
         var targets = new List<DuelTarget>();
         // 攻击方能力值（含形态/自定义覆盖）与防守目标无关，提到循环外
-        int hpEv = EvOf(req.AtkEvs, "hp");
-        int myHp = (int)((2.0 * BaseOf(req.AtkBase, fHp, "hp") + 31 + (hpEv >= 0 ? hpEv : (req.AtkPreset == "none" ? 0 : 63))) * L / 100.0) + L + 10;
-        int mySpe = StatEx(BaseOf(req.AtkBase, ab.spe, "spe"), L, "none", "speed", req.AtkEvs, req.AtkNature);
-        int myDef = StatEx(BaseOf(req.AtkBase, fDef, "def"), L, "none", "def", req.AtkEvs, req.AtkNature);
-        int mySpd = StatEx(BaseOf(req.AtkBase, fSpd, "spd"), L, "none", "spd", req.AtkEvs, req.AtkNature);
-        int myAtk = StatEx(BaseOf(req.AtkBase, ab.atk, "atk"), L, req.AtkPreset, "atk", req.AtkEvs, req.AtkNature);
-        int mySpa = StatEx(BaseOf(req.AtkBase, ab.spa, "spa"), L, req.AtkPreset, "spa", req.AtkEvs, req.AtkNature);
+        int hpSp = SpOf(req.AtkSp, "hp");
+        int myHp = (int)((2.0 * BaseOf(req.AtkBase, fHp, "hp") + 31 + (hpSp >= 0 ? hpSp * 2 : (req.AtkPreset == "none" ? 0 : 64))) * L / 100.0) + L + 10;
+        int mySpe = StatEx(BaseOf(req.AtkBase, ab.spe, "spe"), L, "none", "speed", req.AtkSp, req.AtkNature);
+        int myDef = StatEx(BaseOf(req.AtkBase, fDef, "def"), L, "none", "def", req.AtkSp, req.AtkNature);
+        int mySpd = StatEx(BaseOf(req.AtkBase, fSpd, "spd"), L, "none", "spd", req.AtkSp, req.AtkNature);
+        int myAtk = StatEx(BaseOf(req.AtkBase, ab.atk, "atk"), L, req.AtkPreset, "atk", req.AtkSp, req.AtkNature);
+        int mySpa = StatEx(BaseOf(req.AtkBase, ab.spa, "spa"), L, req.AtkPreset, "spa", req.AtkSp, req.AtkNature);
 
         void FightOne(int no, int formIdx, string name, string types, int hpB, int atkB, int defB, int spaB, int spdB, int speB)
         {
             // 防守方默认配置
-            int hp = (int)((2.0 * hpB + 31 + (req.DefPreset != "none" ? 63 : 0)) * L / 100.0) + L + 10;
+            int hp = (int)((2.0 * hpB + 31 + SpBonus(req.DefPreset, "hp") * 2) * L / 100.0) + L + 10;
             int dDef = Stat(defB, L, req.DefPreset, "def", 1.0);
             int dSpd = Stat(spdB, L, req.DefPreset, "spd", 1.0);
             int dAtk = Stat(atkB, L, req.DefPreset, "atk", 1.0);

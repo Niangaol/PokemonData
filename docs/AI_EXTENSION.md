@@ -1,7 +1,18 @@
-# AI 扩展指南（IAssistantProvider 扩展点）
+# AI 扩展指南（Agent 工具框架）
 
-PokemonDex 的 AI 能力通过 `PokemonDex.Core.Ai.IAssistantProvider` 抽象，UI 层只依赖该接口，
-因此可以**不修改界面代码**地替换底层实现（Ollama → OpenAI / Semantic Kernel / 本地模型等）。
+PokemonDex 的 AI 能力分三层，各自独立、可单独替换：
+
+```
+用户 ⇄ ChatController（HTTP / SSE）
+        ⇄ AgentRunner（对话循环：收集工具调用 → 执行 → 回灌 → 再对话）
+            ⇄ AgentToolRegistry（工具声明：名称 / 中文说明 / JSON Schema + 实现映射）
+                ⇄ PokemonToolset（工具实现：查库 / 算伤害 / 打击面）
+            ⇄ IAssistantProvider（模型接入：OpenAI 兼容云端）
+```
+
+**工具调用优先走原生 function calling**（OpenAI `tools` / `tool_calls` 协议）；
+服务端不支持 tools、或模型不遵守工具协议时，自动降级为文本协议
+（模型在正文里写 `<tool>{"name":...,"args":{...}}</tool>`），两条路径共用同一份工具声明。
 
 ---
 
@@ -12,19 +23,17 @@ namespace PokemonDex.Core.Ai;
 
 public interface IAssistantProvider
 {
-    // 是否可用（Ollama 可达）。不可达返回 false，不抛异常。
     Task<bool> IsAvailableAsync(CancellationToken ct = default);
-
-    // 获取可用模型列表（不可达返回空列表）。
     Task<IReadOnlyList<OllamaModel>> GetModelsAsync(CancellationToken ct = default);
 
-    // 流式聊天：逐 chunk 产出内容，UI 用于打字机效果。
+    // tools 非空时走原生 function calling，分片经 ChatChunk 的 ToolCall* 字段回传
     IAsyncEnumerable<ChatChunk> ChatStreamAsync(
-        IReadOnlyList<ChatMessage> messages, string? model = null, CancellationToken ct = default);
+        IReadOnlyList<ChatMessage> messages, string? model = null,
+        IReadOnlyList<ToolDefinition>? tools = null, CancellationToken ct = default);
 
-    // 非流式聊天：一次性返回完整回复。
     Task<AssistantReply> ChatAsync(
-        IReadOnlyList<ChatMessage> messages, string? model = null, CancellationToken ct = default);
+        IReadOnlyList<ChatMessage> messages, string? model = null,
+        IReadOnlyList<ToolDefinition>? tools = null, CancellationToken ct = default);
 }
 ```
 
@@ -32,157 +41,116 @@ public interface IAssistantProvider
 
 | 类型 | 说明 |
 | --- | --- |
-| `ChatMessage` | `Role`（`user`/`assistant`/`system`）+ `Content` |
-| `ChatChunk` | 流式片段：`Content`（增量文本）+ `Done`（是否结束） |
+| `ToolDefinition` | 工具声明：`Name` / `Description`（中文，写给模型看）/ `ParametersJson`（JSON Schema）/ `ParamsHint`（文本兜底目录的参数速记） |
+| `ToolCall` | 一次工具调用：`Id` / `Name` / `Arguments`（JSON 字符串） |
+| `ChatMessage` | `Role`（`user`/`assistant`/`system`/`tool`）+ `Content` + `Thinking` + `ToolCalls`（assistant）+ `ToolCallId`/`Name`（tool） |
+| `ChatChunk` | 流式片段：`Content` / `Thinking` / `Done`，以及工具分片 `ToolCallIndex` / `ToolCallId` / `ToolCallName` / `ToolCallArgumentsDelta` |
 | `AssistantReply` | `Content` / `Model` / `Success` / `Error` |
-| `OllamaModel` | `Name` / `Size` / `ModifiedAt` |
 
-**职责约定**：任何实现都应当「离线不崩溃」——网络不可达时 `IsAvailableAsync=false`、
-`GetModelsAsync` 返回空列表、`ChatAsync` 返回 `Success=false` + `Error` 说明，而不是抛异常。
-
----
-
-## 2. OllamaAssistantProvider 实现要点
-
-当前默认实现 `OllamaAssistantProvider` 走 Ollama 原生 HTTP 协议：
-
-- **base_url**：默认 `http://127.0.0.1:11434`（构造时可注入覆盖）。
-- **模型列表**：`GET /api/tags` → 解析 `{"models":[{"name":"qwen2.5:3b","size":...,"modified_at":"..."}]}`。
-- **流式聊天**：`POST /api/chat`，body：
-
-  ```json
-  {
-    "model": "qwen2.5:3b",
-    "messages": [{"role": "user", "content": "妙蛙种子的属性是什么？"}],
-    "stream": true
-  }
-  ```
-
-  响应为 **NDJSON 行协议**，每行一个 JSON：
-
-  ```json
-  {"model":"qwen2.5:3b","message":{"role":"assistant","content":"妙蛙种子是"},"done":false}
-  {"model":"qwen2.5:3b","message":{"role":"assistant","content":"草+毒属性。"},"done":true}
-  ```
-
-  实现逐行解析 `message.content` 增量 yield，`done:true` 标记结束。
-- **模型选择持久化**：UI 选择的模型写入应用设置 `app_settings.ai_model`，
-  提供者通过 `Func<string?>` 模型提供器读取，未设置时用空串让 Ollama 使用默认模型。
-
-> 流式解析容错：单行 JSON 解析失败应跳过该行继续，不中断整个流。
+**职责约定**：任何实现都应「离线不崩溃」——不可达时 `IsAvailableAsync=false`、
+`GetModelsAsync` 返回空列表、`ChatAsync` 返回 `Success=false` + `Error`，而不是抛异常。
 
 ---
 
-## 3. DI 注册与替换路径
+## 2. OpenAiCompatibleProvider 实现要点
 
-Core 提供 `AddPokemonDexCore` 扩展（`Microsoft.Extensions.DependencyInjection`）：
+云端 OpenAI 兼容实现（默认 `https://api.stepfun.com/step_plan/v1`，模型 `step-3.7-flash`）：
+
+- **模型列表**：`GET {base}/models` → `{"data":[{"id":"..."}]}`；失败时回退到配置的模型名。
+- **流式聊天**：`POST {base}/chat/completions`，SSE（`data: {...}` / `data: [DONE]`）。
+  - 正文取 `choices[0].delta.content`；
+  - 思考取 `delta.reasoning_content`（部分实现叫 `reasoning`），单独走 `Thinking`，前端折叠展示；
+  - 工具调用取 `delta.tool_calls[]`，逐片 yield `ToolCallArgumentsDelta`，由 AgentRunner 按 `index` 拼装。
+- **消息映射**（`ToWireMessages`）：
+  - `role=tool` 且有 `tool_call_id` → 标准 tool 消息；
+  - `role=tool` 无 id → 降级为 `user` 消息并加 `[工具结果]` 前缀（文本协议兜底路径）；
+  - `assistant` 带 `ToolCalls` → 回传 `tool_calls`，模型才能对上 `tool_call_id`。
+- **两次自动重试**：① 服务端不认 `tools` → 去掉 tools 重试（触发文本协议）；② 请求的模型不存在 → 回落默认模型重试一次。
+
+---
+
+## 3. 新增一个工具（三步）
+
+**第 1 步**：在 `PokemonDex.Web/Agents/PokemonToolset.cs` 里加实现（返回**文本**，给模型读）：
 
 ```csharp
-services.AddPokemonDexCore(
-    dataRoot: envDataRoot,               // 可选，缺省按 POKEMON_DATA_DIR / 程序目录 data 解析
-    connectionString: dbConn,            // 可选，缺省按 POKEMON_DB_PATH / %LOCALAPPDATA% 解析
-    ollamaBaseUrl: "http://127.0.0.1:11434"); // 可选
+internal string ToolMyThing(JsonElement args)
+{
+    var q = S(args, "q") ?? "";
+    using var conn = Open();
+    // ... 查询 ...
+    return "结果文本";
+}
 ```
 
-默认注册：`IAssistantProvider → RoutingAssistantProvider`——按 `app_settings.ai_provider` 路由：
-`ollama`（默认，本地）或 `stepfun`（云端 OpenAI 兼容，读 `ai_api_key` / `ai_base_url` / `ai_model`），切换无需重启。
-OpenAI 兼容实现已内置（`OpenAiCompatibleProvider`），无需再手写。
+约定：参数用现成的 `S/I/B` 小助手取；查不到就返回「未找到…」这类可读文本，
+**不要抛异常**（异常会被 `AgentToolRegistry.Execute` 兜成「工具错误: …」回给模型）。
 
-### 换成 OpenAI（OpenAI SDK / HTTP）
-
-> 内置的 `OpenAiCompatibleProvider` 是通用 OpenAI 兼容客户端：把 `ai_base_url`
-> 指向任意 OpenAI 规范端点即可直接用；本节仅供需要完全自定义时参考。
+**第 2 步**：在 `PokemonDex.Web/Agents/AgentToolRegistry.cs` 注册两处：
 
 ```csharp
-// 自定义实现 IAssistantProvider
-public sealed class OpenAiAssistantProvider : IAssistantProvider { /* ... */ }
+// (a) 构造函数里的实现映射
+["my_thing"] = tools.ToolMyThing,
 
-// 替换注册
-services.AddSingleton<IAssistantProvider>(sp => new OpenAiAssistantProvider(
-    apiKey: sp.GetRequiredService<IConfiguration>()["OpenAI:ApiKey"],
-    http: sp.GetRequiredService<IHttpClientFactory>().CreateClient()));
+// (b) Definitions 列表里的声明（Description 要说清「什么时候用」，不是「是什么」）
+new()
+{
+    Name = "my_thing",
+    Description = "一句话说明用途，以及模型应该在什么场景调用它。",
+    ParamsHint = "{\"q\":\"关键词\"}",
+    ParametersJson = """
+    {"type":"object","properties":{"q":{"type":"string","description":"关键词"}},"required":["q"]}
+    """
+},
 ```
 
-### 换成 Semantic Kernel
+**第 3 步**：前端如需中文标签，在 `web-frontend/src/views/ChatView.vue` 的
+`TOOL_LABELS` 里补一行 `my_thing: '我的查询'`（缺失时直接显示工具名，不影响功能）。
 
-在 `OpenAiAssistantProvider` 内部组合 `Kernel`/`ChatCompletionService`，
-对外仍实现同一接口，UI 零改动。baseUrl、模型名、密钥建议全部走 `app_settings` / 配置，
-不要在 UI 层写死。
+> 系统提示里的「可用工具」目录由 `AgentToolRegistry.BuildFallbackCatalog()` 自动生成，
+> 不需要手写维护——这是本次重做要解决的核心问题（旧实现里工具目录是控制器里一段手写字符串，
+> 与实际实现容易漂移）。
 
 ---
 
-## 4. 预留：自然语言 → SQL 查询（MVP 未启用）
-
-> 状态更新：该方向已通过 **agent 工具调用** 落地——`ChatController` 内置 9 个工具
-> （`search_pokemon` / `get_pokemon` / `search_move` / `get_move` / `search_ability` /
-> `calc_damage` / `calc_coverage` / `speed_tiers` / `type_effect`），解析模型输出中的
-> `<tool>` 标签执行并回填结果，未采用本节的 `INaturalLanguageQueryService` 草案。
-> 本节保留作设计参考。
-
-目标：用户输入「火系且速度 > 100 的宝可梦」这类自然语言，应用把它转成结构化筛选并执行。
-
-### 4.1 契约草案
+## 4. DI 注册与替换
 
 ```csharp
-namespace PokemonDex.Core.Ai;
+services.AddPokemonDexCore(dataRoot: envDataRoot, connectionString: dbConn);
+```
 
-// 自然语言查询意图（模型返回的 JSON 反序列化目标）
+默认注册：`IAssistantProvider → ConfiguredAssistantProvider`——每次调用实时读
+`app_settings` 的 `ai_api_key` / `ai_model` / `ai_base_url`，配置变化即重建客户端，
+**换 Key / 换模型无需重启服务**；未配置 Key 时回落到 `NullAssistantProvider`（返回提示文案，不抛异常）。
+
+要换成别的模型服务：实现 `IAssistantProvider` 并替换注册即可，Agent 层与 UI 层零改动。
+
+---
+
+## 5. 历史说明：自然语言 → SQL（未采用）
+
+早期设想的 `INaturalLanguageQueryService`（把自然语言翻成结构化 `PokedexQuery`）没有落地，
+最终选择 **agent 工具调用** 方案：模型自己决定调哪个工具、传什么参数，工具直接查库返回文本。
+下面的内容仅作设计参考保留。
+
+### 5.1 契约草案
+
+```csharp
 public class NaturalLanguageQuery
 {
     public string? Text { get; set; }          // 搜索词（名称/编号）
     public string[] Types { get; set; }        // 属性筛选
     public int[] Gens { get; set; }            // 世代筛选
-    public int? MinSpeed { get; set; }         // 可扩展更多数值条件
-    // ...
+    public int? MinSpeed { get; set; }
 }
 
 public interface INaturalLanguageQueryService
 {
-    // 把自然语言 → 结构化意图 → 转成 PokedexQuery
     Task<PokedexQuery?> TranslateAsync(string userText, CancellationToken ct = default);
 }
 ```
 
-### 4.2 实现路线（Ollama tools / function calling）
+### 5.2 为什么没采用
 
-1. 在 `POST /api/chat` 的请求中加入 `tools`（function calling）声明，定义
-   `translate_query(query: object)` 工具，schema 描述 `NaturalLanguageQuery` 的字段。
-2. 提示模型：只调用工具、返回合法 JSON、不编造数据；字段缺失用 null/空数组。
-3. 应用收到 `tool_calls` 后反序列化参数 → 校验 → 映射为 `PokedexQuery`（复用 `PokedexRepository.Query` 的参数化 SQL，天然防注入）。
-4. 执行查询并把结果作为上下文回填给模型，生成自然语言摘要回复。
-
-### 4.3 扩展步骤清单（按序推进）
-
-- [ ] `INaturalLanguageQueryService` 接口落库（Core.Ai 命名空间）
-- [ ] Ollama tools 协议封装（请求/响应中 tool_calls 的序列化与解析）
-- [ ] 参数校验 + `PokedexQuery` 映射 + 单元测试（fake HttpClient 覆盖 tool_calls 场景）
-- [ ] UI：AI 抽屉增加「自然语言筛选」入口，结果回填主列表
-- [ ] 兜底：模型未返回合法工具调用时，明确告知用户重试
-
----
-
-## 5. 后续扩展方向
-
-### 5.1 `/api/embed` 语义搜索
-
-Ollama 提供 `POST /api/embed`（或 `POST /api/embeddings`）生成文本向量。
-可将宝可梦描述/名字预计算向量存入本地（建议表 `embeddings`），查询时对用户输入做向量相似度检索，
-实现「描述像 XX 的宝可梦」这类模糊语义搜索。MVP 不启用。
-
-### 5.2 对话持久化（已实现）
-
-聊天记录已持久化到 SQLite（建表见 `PokemonDex.Core.Data.AppDbContext`），实际表结构与草案略有出入——
-以思考流字段 `thinking` 取代了 `model` 列：
-
-```sql
-CREATE TABLE IF NOT EXISTS chat_messages (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    role       TEXT NOT NULL,           -- user | assistant | system
-    content    TEXT NOT NULL,
-    thinking   TEXT,
-    created_at TEXT NOT NULL
-);
-```
-
-由应用层（`PokemonDex.Web.Controllers.ChatController`）负责读写：进入聊天页加载历史、
-发送后替换保存全部记录；提供者保持无状态，重启应用后可恢复历史会话。
+- 结构化意图的表达力受 `PokedexQuery` 字段限制，「它打谁能秒」这类问题无法表达；
+- 工具调用天然可组合、可扩展，且每个工具的结果都是自解释文本，模型容错更好。

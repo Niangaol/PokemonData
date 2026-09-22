@@ -17,12 +17,10 @@ public static class DependencyInjection
     /// </summary>
     /// <param name="dataRoot">数据根目录（缺省按 POKEMON_DATA_DIR / AppContext.BaseDirectory/data 解析）。</param>
     /// <param name="connectionString">SQLite 连接字符串（缺省按 POKEMON_DB_PATH / %LOCALAPPDATA% 解析）。</param>
-    /// <param name="ollamaBaseUrl">Ollama 服务地址（缺省 http://127.0.0.1:11434）。</param>
     public static IServiceCollection AddPokemonDexCore(
         this IServiceCollection services,
         string? dataRoot = null,
-        string? connectionString = null,
-        string? ollamaBaseUrl = null)
+        string? connectionString = null)
     {
         var data = dataRoot ?? PokedexPaths.GetDataRoot();
         var conn = connectionString ?? PokedexPaths.GetConnectionString();
@@ -42,11 +40,10 @@ public static class DependencyInjection
         services.AddSingleton<IUpdateService>(sp =>
             new UpdateService(data, conn, sp.GetRequiredService<HttpClient>()));
         services.AddSingleton(new DerivedStore(conn));
-        // AI 提供者按 app_settings.ai_provider 路由：ollama（默认本地）/ stepfun（云端 OpenAI 兼容）
+        // AI 提供者：读 app_settings 的云端配置（Key/模型/地址），配置变化即时生效
         services.AddSingleton<IAssistantProvider>(sp =>
-            new RoutingAssistantProvider(
+            new ConfiguredAssistantProvider(
                 sp.GetRequiredService<IAppSettings>(),
-                ollamaBaseUrl,
                 sp.GetRequiredService<HttpClient>()));
 
         return services;

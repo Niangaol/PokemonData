@@ -88,9 +88,10 @@ public class BattleController : ControllerBase
         public string? Item { get; set; }         // choice-band/choice-specs/life-orb/expert-belt/muscle-band/wise-glasses
         public string? Ability { get; set; }      // blaze/overgrow/torrent/swarm/adaptability/guts/solar-power
         public string? Nature { get; set; }       // adamant/modest/jolly/timid/naive/hasty/...
-        // 自定义努力值（可选）：hp/atk/def/spa/spd/spe → 0..252，未指定的项按 0 计
-        public Dictionary<string, int>? AtkEvs { get; set; }
-        public Dictionary<string, int>? DefEvs { get; set; }
+        // 自定义 Stat Points（可选）：hp/atk/def/spa/spd/spe → 0..32，未指定的项按 0 计。
+        // Champions 规则：SP 总预算 66、单项上限 32，1 点 SP 等效 2 点主系列 EV/4 槽位贡献。
+        public Dictionary<string, int>? AtkSp { get; set; }
+        public Dictionary<string, int>? DefSp { get; set; }
     }
 
     [HttpPost("damage")]
@@ -104,33 +105,51 @@ public class BattleController : ControllerBase
 
     public static object? DamageCore(SqliteConnection conn, DamageRequest req)
     {
-        var chart = Chart.Value;
+        var move = LoadMove(conn, req.MoveNo);
+        if (move == null) return null;
+        var A = LoadPoke(conn, req.AttackerNo);
+        var Df = LoadPoke(conn, req.DefenderNo);
+        return DamageCore(req, move.Value, A, Df);
+    }
+
+    internal readonly record struct MoveRow(string Name, string TypeZh, string Category, int Power, int Accuracy);
+    internal readonly record struct PokeRow(string Name, string Types, int Hp, int Atk, int Def, int Spa, int Spd, int Spe);
+
+    internal static MoveRow? LoadMove(SqliteConnection conn, int moveNo)
+    {
         using var mcmd = conn.CreateCommand();
         mcmd.CommandText = "SELECT name_zh, type, category, power, accuracy FROM moves WHERE move_no=@no";
-        mcmd.Parameters.AddWithValue("@no", req.MoveNo);
+        mcmd.Parameters.AddWithValue("@no", moveNo);
         using var mr = mcmd.ExecuteReader();
         if (!mr.Read()) return null;
-        var moveName = mr.GetString(0); var moveTypeZh = mr.GetString(1); var category = mr.GetString(2);
         var power = mr.IsDBNull(3) ? 0 : (int.TryParse(mr.GetString(3), out var p0) ? p0 : 0);
         var accuracy = mr.IsDBNull(4) ? 100 : (int.TryParse(mr.GetString(4), out var a0) ? Math.Min(a0, 100) : 100);
-        mr.Close();
-        if (power <= 0) return null; // 变化招式不参与伤害列表
+        return new MoveRow(mr.GetString(0), mr.GetString(1), mr.GetString(2), power, accuracy);
+    }
 
-        var A = LoadPoke(conn, req.AttackerNo); var Df = LoadPoke(conn, req.DefenderNo);
-        if (A.name == "?" || Df.name == "?") return null;
+    /// <summary>预载攻防双方与招式后的纯计算版本：打击面对上千目标循环时避免每招每目标重复查库。</summary>
+    internal static object? DamageCore(DamageRequest req, in MoveRow move, in PokeRow A, in PokeRow Df)
+    {
+        if (move.Power <= 0) return null; // 变化招式不参与伤害列表
+        var chart = Chart.Value;
+        if (A.Name == "?" || Df.Name == "?") return null;
+        var moveName = move.Name; var moveTypeZh = move.TypeZh; var category = move.Category;
+        var power = move.Power;
+        var accuracy = move.Accuracy;
         var atkTypeEn = ToEn(chart, moveTypeZh) ?? moveTypeZh;
-        var defTypesEn = Df.types.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(t => ToEn(chart, t.Trim()) ?? t.Trim());
+        var defTypesEn = Df.Types.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(t => ToEn(chart, t.Trim()) ?? t.Trim());
         var eff = Effectiveness(chart, atkTypeEn, defTypesEn);
-        var stab = A.types.Contains(moveTypeZh) ? 1.5 : 1.0;
+        var stab = A.Types.Contains(moveTypeZh) ? 1.5 : 1.0;
 
-        // 能力值（努力值 EV/4 计入公式；未指定=0）
+        // 能力值：Champions 规则 —— IV 固定 31，SP 计入公式的槽位 = SP×2。
+        // 验证依据：championslab 速度线（346 条）在「最大投入」列与该公式逐只吻合。
         double Att = category == "物理"
-            ? Math.Floor((2.0 * A.atk + EvQ(req.AtkEvs, "atk")) * req.Level / 100) + 5
-            : Math.Floor((2.0 * A.spa + EvQ(req.AtkEvs, "spa")) * req.Level / 100) + 5;
+            ? Math.Floor((2.0 * A.Atk + 31 + SpQ(req.AtkSp, "atk")) * req.Level / 100) + 5
+            : Math.Floor((2.0 * A.Spa + 31 + SpQ(req.AtkSp, "spa")) * req.Level / 100) + 5;
         double Dfd = category == "物理"
-            ? Math.Floor((2.0 * Df.def + EvQ(req.DefEvs, "def")) * req.DefenderLevel / 100) + 5
-            : Math.Floor((2.0 * Df.spd + EvQ(req.DefEvs, "spd")) * req.DefenderLevel / 100) + 5;
-        double dhp = Math.Floor((2.0 * Df.hp + EvQ(req.DefEvs, "hp")) * req.DefenderLevel / 100) + req.DefenderLevel + 10;
+            ? Math.Floor((2.0 * Df.Def + 31 + SpQ(req.DefSp, "def")) * req.DefenderLevel / 100) + 5
+            : Math.Floor((2.0 * Df.Spd + 31 + SpQ(req.DefSp, "spd")) * req.DefenderLevel / 100) + 5;
+        double dhp = Math.Floor((2.0 * Df.Hp + 31 + SpQ(req.DefSp, "hp")) * req.DefenderLevel / 100) + req.DefenderLevel + 10;
 
         // 能力等级
         int atkBoost = category == "物理" ? req.AtkBoost : req.SpaBoost;
@@ -183,8 +202,8 @@ public class BattleController : ControllerBase
         return new
         {
             move = moveName, moveType = moveTypeZh, category, power, accuracy,
-            attacker = req.AttackerNo, attackerName = A.name, defender = req.DefenderNo, defenderName = Df.name,
-            defenderTypes = Df.types, level = req.Level, defenderLevel = req.DefenderLevel,
+            attacker = req.AttackerNo, attackerName = A.Name, defender = req.DefenderNo, defenderName = Df.Name,
+            defenderTypes = Df.Types, level = req.Level, defenderLevel = req.DefenderLevel,
             stab, effectiveness = eff,
             effectivenessText = eff switch { 0 => "无效", <= 0.5 => "被抵抗", < 1 => "效果不好", 1 => "正常", < 2 => "效果拔群", _ => "效果绝佳" },
             mods,
@@ -197,8 +216,9 @@ public class BattleController : ControllerBase
         };
     }
 
-    static int EvQ(Dictionary<string, int>? evs, string stat)
-        => evs != null && evs.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 252) / 4 : 0;
+    /// <summary>SP → 公式槽位贡献：clamp 0..32 后 ×2（32 SP ≡ 主系列 252 努力值）。</summary>
+    static int SpQ(Dictionary<string, int>? sp, string stat)
+        => sp != null && sp.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 32) * 2 : 0;
 
     static bool critFlag; // 暂不实现道具会心
 
@@ -272,14 +292,14 @@ public class BattleController : ControllerBase
         };
     }
 
-    private static (string name, string types, int hp, int atk, int def, int spa, int spd, int spe) LoadPoke(SqliteConnection conn, int no)
+    internal static PokeRow LoadPoke(SqliteConnection conn, int no)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT name_zh, types, hp, attack, defense, sp_attack, sp_defense, speed FROM pokemon WHERE national_no=@no";
         cmd.Parameters.AddWithValue("@no", no);
         using var r = cmd.ExecuteReader();
-        if (!r.Read()) return ("?", "", 0, 0, 0, 0, 0, 0);
-        return (r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7));
+        if (!r.Read()) return new PokeRow("?", "", 0, 0, 0, 0, 0, 0);
+        return new PokeRow(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7));
     }
 
     public static string? ToEn(JsonElement chart, string typeZh)
@@ -567,8 +587,14 @@ public class BattleController : ControllerBase
         return Ok(new { found = false });
     }
 
+    /// <summary>
+    /// op.gg 单打榜（历史接口，保留兼容）。
+    /// 注意：默认值曾是 "double"，但两个分支读的都是不含 ?format= 的默认页（单打 tab），
+    /// 导致 format=double 实际返回单打数据。双打榜请用 /api/battle/opgg-double
+    /// 或权威的 /api/battle/clab-rank（championslab）。
+    /// </summary>
     [HttpGet("opgg-rank")]
-    public IActionResult OpggRank([FromQuery] string? format = "double")
+    public IActionResult OpggRank([FromQuery] string? format = "single")
     {
         var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", format == "single" ? "opgg_tier_single.json" : "opgg_tier.json");
         if (!System.IO.File.Exists(path)) return Ok(new { items = Array.Empty<object>(), note = "先运行 build_opgg_tier.py" });

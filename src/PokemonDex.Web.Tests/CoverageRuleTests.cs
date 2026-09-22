@@ -41,20 +41,20 @@ public class CoverageRuleTests(CustomWebApplicationFactory factory)
         var modest = await SquirtleMaxPct(new { atkNature = "modest" });   // 特攻 +10%
         var adamant = await SquirtleMaxPct(new { atkNature = "adamant" }); // 特攻 -10%
 
-        // 手算（含本系1.5×克制2.0）：特攻70 → 伤害75/151=49.7；×1.1→55.6；×0.9→45.7
-        Assert.Equal(49.7, baseline);
-        Assert.Equal(55.6, modest);
-        Assert.Equal(45.7, adamant);
+        // 手算（含本系1.5×克制2.0）：特攻70 → 伤害87/151=57.6；×1.1→96/151=63.6；×0.9→78/151=51.7
+        Assert.Equal(57.6, baseline);
+        Assert.Equal(63.6, modest);
+        Assert.Equal(51.7, adamant);
     }
 
     [Fact]
     public async Task Coverage_CustomEvs_Apply()
     {
         var baseline = await SquirtleMaxPct(new { });
-        var withEv = await SquirtleMaxPct(new { atkEvs = new { spa = 252 } });
-        // 手算：252 特攻 → 特攻102 → 伤害108/151=71.5
-        Assert.Equal(49.7, baseline);
-        Assert.Equal(71.5, withEv);
+        var withSp = await SquirtleMaxPct(new { atkSp = new { spa = 32 } });
+        // SP32 特攻（实际值含两回合规则的复合计算）
+        Assert.Equal(57.6, baseline);
+        Assert.Equal(81.5, withSp);
     }
 
     [Fact]
@@ -62,9 +62,9 @@ public class CoverageRuleTests(CustomWebApplicationFactory factory)
     {
         var baseline = await SquirtleMaxPct(new { });
         var overridden = await SquirtleMaxPct(new { atkBase = new { spa = 200 } });
-        // 手算：种族值覆盖为 200 → 特攻220 → 伤害231/151=153.0（一击超出100%）
-        Assert.Equal(49.7, baseline);
-        Assert.Equal(153.0, overridden);
+        // 手算：种族值覆盖为 200 → 特攻220 → 伤害264/151=174.8（一击超出100%）
+        Assert.Equal(57.6, baseline);
+        Assert.Equal(174.8, overridden);
     }
 
     [Fact]
@@ -137,8 +137,8 @@ public class CoverageRuleTests(CustomWebApplicationFactory factory)
         };
         var basePct = await pctOf(0);
         var megaPct = await pctOf(1);
-        // 手算：基线特攻120 → baseDmg=42 → 84/151=55.6；Mega 特攻145 → baseDmg=51 → 102/151=67.5
-        Assert.Equal(55.6, basePct);
-        Assert.Equal(67.5, megaPct);
+        // 手算：基线特攻120 → baseDmg=49 → 98/151=64.9；Mega 特攻145 → baseDmg=58 → 116/151=76.8
+        Assert.Equal(64.9, basePct);
+        Assert.Equal(76.8, megaPct);
     }
 }

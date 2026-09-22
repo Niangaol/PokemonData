@@ -124,9 +124,9 @@ public class AgentToolsTests(CustomWebApplicationFactory factory)
     [Fact]
     public void CalcDamage_ByNos_MatchesBaseline()
     {
-        // 与 DamageCalcTests 同一基线：小火龙 撞击 → 皮卡丘 = [20..24]
+        // 与 DamageCalcTests 同一基线：小火龙 撞击 → 皮卡丘 = [19..23]
         var r = Run("calc_damage", new { attackerNo = 4, defenderNo = 25, moveNo = 33 });
-        Assert.Contains("伤害 20~24", r);
+        Assert.Contains("伤害 19~23", r);
         Assert.Contains("正常", r);
     }
 
@@ -140,9 +140,9 @@ public class AgentToolsTests(CustomWebApplicationFactory factory)
             defenderName = "妙蛙花",
             weather = "sun"
         });
-        // eff 2 × 天气 1.5 → [56..66]
+        // eff 2 × 天气 1.5 → [63..75]
         Assert.Contains("效果绝佳", r);
-        Assert.Contains("56~66", r);
+        Assert.Contains("63~75", r);
         Assert.Contains("天气x1.5", r);
     }
 
@@ -181,14 +181,17 @@ public class AgentToolsTests(CustomWebApplicationFactory factory)
 
     // ---- 速度线 ----
     [Fact]
-    public void SpeedTiers_FormulasAndRank()
+    public void SpeedTiers_ChampionsData_AndFormulaFallback()
     {
+        // 皮卡丘在 championslab 名单内 → 走官方速度线（base 90：无SP 110 / 满SP 142 / +性格 156）
         var r = Run("speed_tiers", new { no = 25 });
-        Assert.Contains("皮卡丘 种族速度 90", r);
-        Assert.Contains("满速 158 | 极速 173 | 0速 85", r);   // 90+68=158; 158*1.1=173.8→173; (90+5)*0.9=85.5→85
-        Assert.Contains("全图鉴第 2/1025", r);                  // 夹具里超梦(130)比它快
-        Assert.Contains("超梦", r);                             // 比它快的代表
+        Assert.Contains("冠军双打速度线", r);
+        Assert.Contains("种族速度 90", r);
+        Assert.Contains("满SP 142", r);
+        Assert.Contains("+性格满SP 156", r);
+        Assert.Contains("无SP 110", r);
 
+        // 超梦不在 champions 名单 → 落到公式估算，仍给全图鉴排名
         var r2 = Run("speed_tiers", new { no = 150 });
         Assert.Contains("全图鉴第 1/1025", r2);
     }

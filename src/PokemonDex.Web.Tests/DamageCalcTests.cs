@@ -48,18 +48,18 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
 
     private static double Num(JsonElement el, string name) => el.GetProperty(name).GetDouble();
 
-    // 基线：小火龙(52物攻) 撞击40 → 皮卡丘(40防御, HP35)：Att=57 Dfd=45 dHP=95，
-    // core=24 → 随机 85%~100% → [20..24]
+    // 基线（SP 模型：IV31 + 槽位 SP×2）：小火龙(52物攻) 撞击40 → 皮卡丘(40防御, HP35)：
+    // Att=72 Dfd=60 dHP=110，core=23 → 随机 85%~100% → [19..23]
     [Fact]
     public void BasicPhysical_RandomRange_MaxHp_And16Rolls()
     {
         var d = Calc();
-        Assert.Equal(20, Num(d, "minDamage"));
-        Assert.Equal(24, Num(d, "maxDamage"));
-        Assert.Equal(95, Num(d, "defenderMaxHp"));
+        Assert.Equal(19, Num(d, "minDamage"));
+        Assert.Equal(23, Num(d, "maxDamage"));
+        Assert.Equal(110, Num(d, "defenderMaxHp"));
         Assert.Equal(16, d.GetProperty("damages").GetArrayLength());
-        Assert.Equal(20, d.GetProperty("damages")[0].GetInt32());
-        Assert.Equal(24, d.GetProperty("damages")[15].GetInt32());
+        Assert.Equal(19, d.GetProperty("damages")[0].GetInt32());
+        Assert.Equal(23, d.GetProperty("damages")[15].GetInt32());
         Assert.Equal(1, Num(d, "effectiveness"));
         Assert.Equal(1, Num(d, "stab"));
     }
@@ -71,9 +71,9 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
         var d = Calc(r => { r.AttackerNo = 25; r.MoveNo = 85; r.DefenderNo = 7; });
         Assert.Equal(2, Num(d, "effectiveness"));
         Assert.Equal(1.5, Num(d, "stab"));
-        Assert.Equal(84, Num(d, "minDamage"));
-        Assert.Equal(99, Num(d, "maxDamage"));
-        Assert.Equal(104, Num(d, "defenderMaxHp"));
+        Assert.Equal(89, Num(d, "minDamage"));
+        Assert.Equal(105, Num(d, "maxDamage"));
+        Assert.Equal(119, Num(d, "defenderMaxHp"));
     }
 
     // 电打地面免疫：伤害全 0，不可能击倒
@@ -94,8 +94,8 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     {
         var d = Calc(r => { r.AttackerNo = 25; r.MoveNo = 85; r.DefenderNo = 3; });
         Assert.Equal(0.5, Num(d, "effectiveness"));
-        Assert.Equal(14, Num(d, "minDamage"));
-        Assert.Equal(16, Num(d, "maxDamage"));
+        Assert.Equal(15, Num(d, "minDamage"));
+        Assert.Equal(18, Num(d, "maxDamage"));
         Assert.Equal("被抵抗", d.GetProperty("effectivenessText").GetString());
     }
 
@@ -105,15 +105,15 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     {
         var d = Calc(r => { r.AttackerNo = 3; r.MoveNo = 79; r.DefenderNo = 7; });
         Assert.Equal(1.5, Num(d, "stab"));
-        Assert.Equal(81, Num(d, "minDamage"));
-        Assert.Equal(96, Num(d, "maxDamage"));
+        Assert.Equal(79, Num(d, "minDamage"));
+        Assert.Equal(93, Num(d, "maxDamage"));
         Assert.Contains("本系x1.5", d.GetProperty("mods").EnumerateArray().Select(m => m.GetString()!));
         Assert.Equal(95, d.GetProperty("accuracy").GetInt32());
     }
 
     [Theory]
-    [InlineData("adamant", 22, 26)]   // 物攻 +10%：Att=62.7 → core 26
-    [InlineData("modest", 18, 22)]    // 物攻 -10%：Att=51.3 → core 22
+    [InlineData("adamant", 21, 25)]   // 物攻 +10%：Att=79.2 → core 25
+    [InlineData("modest", 17, 21)]    // 物攻 -10%：Att=64.8 → core 21
     public void Nature_ModifiesPhysicalDamage(string nature, int min, int max)
     {
         var d = Calc(r => r.Nature = nature);
@@ -121,31 +121,31 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
         Assert.Equal(max, Num(d, "maxDamage"));
     }
 
-    // 命玉 ×1.3：Att=74.1 → core 30 → [25..30]
+    // 命玉 ×1.3：Att=93.6 → core 29 → [24..29]
     [Fact]
     public void Item_LifeOrb_BoostsDamage()
     {
         var d = Calc(r => r.Item = "life-orb");
-        Assert.Equal(25, Num(d, "minDamage"));
-        Assert.Equal(30, Num(d, "maxDamage"));
+        Assert.Equal(24, Num(d, "minDamage"));
+        Assert.Equal(29, Num(d, "maxDamage"));
     }
 
-    // 灼伤物理减半：Att=28.5 → core 13 → [11..13]
+    // 灼伤物理减半：Att=36 → core 12 → [10..12]
     [Fact]
     public void Burn_HalvesPhysicalDamage()
     {
         var d = Calc(r => r.AttackerBurned = true);
-        Assert.Equal(11, Num(d, "minDamage"));
-        Assert.Equal(13, Num(d, "maxDamage"));
+        Assert.Equal(10, Num(d, "minDamage"));
+        Assert.Equal(12, Num(d, "maxDamage"));
     }
 
-    // 暴击 ×1.5：24×1.5=36 → [30..36]
+    // 暴击 ×1.5：23×1.5=34.5 → [29..34]
     [Fact]
     public void Crit_Multiplies15()
     {
         var d = Calc(r => r.Crit = true);
-        Assert.Equal(30, Num(d, "minDamage"));
-        Assert.Equal(36, Num(d, "maxDamage"));
+        Assert.Equal(29, Num(d, "minDamage"));
+        Assert.Equal(34, Num(d, "maxDamage"));
         Assert.Contains("会心x1.5", d.GetProperty("mods").EnumerateArray().Select(m => m.GetString()!));
     }
 
@@ -156,8 +156,8 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     public void StatBoosts_DoubleDamage(int atkBoost, int defBoost)
     {
         var d = Calc(r => { r.AtkBoost = atkBoost; r.DefBoost = defBoost; });
-        Assert.Equal(39, Num(d, "minDamage"));
-        Assert.Equal(46, Num(d, "maxDamage"));
+        Assert.Equal(37, Num(d, "minDamage"));
+        Assert.Equal(44, Num(d, "maxDamage"));
     }
 
     // 特攻 +2 级：十万伏特 → 杰尼龟：Att=110 core=65 ×(2克制×1.5本系)=3 → [165..195]
@@ -165,15 +165,15 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     public void SpaBoost_AmplifiesSpecialDamage()
     {
         var d = Calc(r => { r.AttackerNo = 25; r.MoveNo = 85; r.DefenderNo = 7; r.SpaBoost = 2; });
-        Assert.Equal(165, Num(d, "minDamage"));
-        Assert.Equal(195, Num(d, "maxDamage"));
+        Assert.Equal(173, Num(d, "minDamage"));
+        Assert.Equal(204, Num(d, "maxDamage"));
     }
 
     // 晴天火招 ×1.5 / 雨天火招 ×0.5：杰尼龟 喷射火焰 → 妙蛙花（eff 2，无本系）
     // core=22：晴 mod3 → [56..66]；雨 mod1 → [18..22]
     [Theory]
-    [InlineData("sun", 56, 66)]
-    [InlineData("rain", 18, 22)]
+    [InlineData("sun", 63, 75)]
+    [InlineData("rain", 21, 25)]
     public void Weather_ModifiesFireDamage(string weather, int min, int max)
     {
         var d = Calc(r => { r.AttackerNo = 7; r.MoveNo = 53; r.DefenderNo = 3; r.Weather = weather; });
@@ -184,8 +184,8 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     // 薄雾场地龙招减半：超梦(特攻154→159) 龙之波动85 → 皮卡丘(特防50→55)：
     // core=110：无场地 [93..110]；薄雾 [46..55]
     [Theory]
-    [InlineData("", 93, 110)]
-    [InlineData("misty", 46, 55)]
+    [InlineData("", 79, 94)]
+    [InlineData("misty", 39, 47)]
     public void Terrain_Misty_HalvesDragonDamage(string terrain, int min, int max)
     {
         var d = Calc(r =>
@@ -203,8 +203,8 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     public void Ability_Blaze_BoostsFireMove()
     {
         var d = Calc(r => { r.MoveNo = 53; r.DefenderNo = 3; r.Ability = "blaze"; });
-        Assert.Equal(99, Num(d, "minDamage"));
-        Assert.Equal(117, Num(d, "maxDamage"));
+        Assert.Equal(107, Num(d, "minDamage"));
+        Assert.Equal(126, Num(d, "maxDamage"));
         Assert.Contains("特性x1.5", d.GetProperty("mods").EnumerateArray().Select(m => m.GetString()!));
     }
 
@@ -213,8 +213,8 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     public void Ability_Guts_OffsetBurn()
     {
         var d = Calc(r => { r.AttackerBurned = true; r.Ability = "guts"; });
-        Assert.Equal(16, Num(d, "minDamage"));
-        Assert.Equal(19, Num(d, "maxDamage"));
+        Assert.Equal(15, Num(d, "minDamage"));
+        Assert.Equal(18, Num(d, "maxDamage"));
     }
 
     // 多段招「连击」按期望 3.17 次放大：皮卡丘(55→60物攻) 连击25 → 妙蛙花(83→88防御)：
@@ -223,27 +223,27 @@ public class DamageCalcTests : IClassFixture<DamageDbFixture>
     public void MultiHit_ScalesByExpectedHits()
     {
         var d = Calc(r => { r.AttackerNo = 25; r.MoveNo = 31; r.DefenderNo = 3; });
-        Assert.Equal(22, Num(d, "minDamage"));
-        Assert.Equal(28, Num(d, "maxDamage"));
+        Assert.Equal(25, Num(d, "minDamage"));
+        Assert.Equal(31, Num(d, "maxDamage"));
         Assert.Contains("连续攻击x3.17", d.GetProperty("mods").EnumerateArray().Select(m => m.GetString()!));
     }
 
-    // 努力值：攻击 252（+63 努力值量）→ Att=88 → core 36 → [30..36]
+    // SP：攻击 32（Champions 单项上限；槽位贡献 64）→ Att=104 → core 32 → [27..32]
     [Fact]
-    public void AtkEvs_252_BoostsDamage()
+    public void AtkSp_32_BoostsDamage()
     {
-        var d = Calc(r => r.AtkEvs = new Dictionary<string, int> { ["atk"] = 252 });
-        Assert.Equal(30, Num(d, "minDamage"));
-        Assert.Equal(36, Num(d, "maxDamage"));
-        Assert.Equal(88, Num(d, "atkUsed"));
+        var d = Calc(r => r.AtkSp = new Dictionary<string, int> { ["atk"] = 32 });
+        Assert.Equal(27, Num(d, "minDamage"));
+        Assert.Equal(32, Num(d, "maxDamage"));
+        Assert.Equal(104, Num(d, "atkUsed"));
     }
 
-    // 防守方 HP252/防御252 → HP=126、防御=76 → [12..15]
+    // 防守方 HP32/防御32 → HP=142、防御=92 → [12..15]
     [Fact]
-    public void DefEvs_ChangeBulk()
+    public void DefSp_ChangeBulk()
     {
-        var d = Calc(r => r.DefEvs = new Dictionary<string, int> { ["hp"] = 252, ["def"] = 252 });
-        Assert.Equal(126, Num(d, "defenderMaxHp"));
+        var d = Calc(r => r.DefSp = new Dictionary<string, int> { ["hp"] = 32, ["def"] = 32 });
+        Assert.Equal(142, Num(d, "defenderMaxHp"));
         Assert.Equal(12, Num(d, "minDamage"));
         Assert.Equal(15, Num(d, "maxDamage"));
     }

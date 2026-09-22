@@ -38,29 +38,25 @@ public class SettingsController : ControllerBase
     public ActionResult GetStatus()
     {
         var count = _repo.Count();
-        var ollama = Environment.GetEnvironmentVariable("OLLAMA_HOST") ?? "http://127.0.0.1:11434";
         return Ok(new
         {
             pokemonCount = count,
             sourceSha = _settings.GetSetting("source_sha"),
             lastUpdated = _settings.GetSetting("last_updated_at"),
-            ollamaUrl = ollama,
-            aiProvider = _settings.GetSetting("ai_provider") ?? "ollama",
             aiKeyConfigured = !string.IsNullOrEmpty(_settings.GetSetting("ai_api_key")),
             aiModel = _settings.GetSetting("ai_model"),
+            aiBaseUrl = _settings.GetSetting("ai_base_url") ?? "",
             coverageCacheCount = _derived.CoverageCount(),
         });
     }
 
-    // ---- AI 提供者配置（ollama / stepfun，云端 Key 存 app_settings） ----
+    // ---- AI 配置（云端 OpenAI 兼容服务，Key/模型/地址存 app_settings） ----
 
     [HttpGet("ai-config")]
     public ActionResult GetAiConfig()
     {
-        var provider = _settings.GetSetting("ai_provider") ?? "ollama";
         return Ok(new
         {
-            provider,
             hasKey = !string.IsNullOrEmpty(_settings.GetSetting("ai_api_key")),
             baseUrl = _settings.GetSetting("ai_base_url") ?? "",
             model = _settings.GetSetting("ai_model") ?? "",
@@ -71,12 +67,6 @@ public class SettingsController : ControllerBase
     public ActionResult SetAiConfig([FromBody] AiConfigRequest req)
     {
         if (req == null) return BadRequest(new { message = "参数为空" });
-        if (req.Provider != null)
-        {
-            if (req.Provider != "ollama" && req.Provider != "stepfun")
-                return BadRequest(new { message = "provider 只支持 ollama / stepfun" });
-            _settings.SetSetting("ai_provider", req.Provider);
-        }
         if (req.ApiKey != null) _settings.SetSetting("ai_api_key", req.ApiKey.Trim()); // 空串=清除
         if (req.BaseUrl != null) _settings.SetSetting("ai_base_url", req.BaseUrl.Trim());
         if (req.Model != null) _settings.SetSetting("ai_model", req.Model.Trim());
@@ -85,7 +75,6 @@ public class SettingsController : ControllerBase
 
     public class AiConfigRequest
     {
-        public string? Provider { get; set; }
         public string? ApiKey { get; set; }   // null=保留现有值, ""=清除
         public string? BaseUrl { get; set; }
         public string? Model { get; set; }
