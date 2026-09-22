@@ -146,30 +146,15 @@ public class OpenAiProviderTests
     }
 }
 
-/// <summary>按设置路由：stepfun 走云端（带 Bearer），ollama 走本地。</summary>
-public class RoutingAssistantProviderTests : IDisposable
+/// <summary>按 app_settings 读取云端配置：带 Bearer、配置变化即时生效、无 Key 时优雅降级。</summary>
+public class ConfiguredAssistantProviderTests : IDisposable
 {
     private readonly TestEnvironment _env = new();
 
     public void Dispose() => _env.Dispose();
 
     [Fact]
-    public void Default_RoutesToOllama()
-    {
-        var urls = new List<string>();
-        var handler = new FakeHttpMessageHandler
-        {
-            Responder = req => { urls.Add(req.RequestUri!.ToString()); return FakeHttpMessageHandler.Json("""{"models":[]}"""); }
-        };
-        var settings = new SqliteUserStore(_env.ConnectionString);
-        var p = new RoutingAssistantProvider(settings, "http://127.0.0.1:11434", new HttpClient(handler));
-
-        p.GetModelsAsync().GetAwaiter().GetResult();
-        Assert.Contains(urls, u => u.Contains("/api/tags"));
-    }
-
-    [Fact]
-    public void StepFunSetting_RoutesToCloudWithBearer()
+    public void WithKey_GoesToCloudWithBearer()
     {
         string? url = null;
         string? auth = null;
@@ -183,9 +168,8 @@ public class RoutingAssistantProviderTests : IDisposable
             }
         };
         var settings = new SqliteUserStore(_env.ConnectionString);
-        settings.SetSetting("ai_provider", "stepfun");
         settings.SetSetting("ai_api_key", "sk-cloud");
-        var p = new RoutingAssistantProvider(settings, http: new HttpClient(handler));
+        var p = new ConfiguredAssistantProvider(settings, new HttpClient(handler));
 
         var reply = p.ChatAsync(new[] { new ChatMessage("user", "hi") }).GetAwaiter().GetResult();
         Assert.True(reply.Success);
@@ -194,12 +178,37 @@ public class RoutingAssistantProviderTests : IDisposable
     }
 
     [Fact]
+    public void KeyChangedLater_TakesEffectWithoutRestart()
+    {
+        var urls = new List<string>();
+        var handler = new FakeHttpMessageHandler
+        {
+            Responder = req =>
+            {
+                urls.Add(req.RequestUri!.ToString());
+                return FakeHttpMessageHandler.Json("""{"data":[{"id":"m1"}]}""");
+            }
+        };
+        var settings = new SqliteUserStore(_env.ConnectionString);
+        var p = new ConfiguredAssistantProvider(settings, new HttpClient(handler));
+
+        // 初始无 Key → 不发请求
+        Assert.Empty(p.GetModelsAsync().GetAwaiter().GetResult());
+        Assert.Empty(urls);
+
+        // 运行中配置 Key → 立即生效（无需重建提供者）
+        settings.SetSetting("ai_api_key", "sk-later");
+        var models = p.GetModelsAsync().GetAwaiter().GetResult();
+        Assert.Single(models);
+        Assert.Contains("/models", urls[0]);
+    }
+
+    [Fact]
     public void NoCloudKey_GracefulHint()
     {
         var settings = new SqliteUserStore(_env.ConnectionString);
-        settings.SetSetting("ai_provider", "stepfun");
         var handler = new FakeHttpMessageHandler { ThrowOnSend = true };
-        var p = new RoutingAssistantProvider(settings, http: new HttpClient(handler));
+        var p = new ConfiguredAssistantProvider(settings, new HttpClient(handler));
 
         var chunks = p.ChatStreamAsync(new[] { new ChatMessage("user", "hi") }).ToBlockingEnumerable().ToList();
         Assert.True(chunks[^1].Done);
