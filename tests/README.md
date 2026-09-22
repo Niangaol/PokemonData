@@ -26,6 +26,10 @@ python tests/smoke_api.py
 
 # 仅 UI E2E（要求后端已在 5000 且 dist 已构建）
 node tests/e2e_ui.js
+
+# 仅对话流式输出回归（要求后端 5000 + 前端 vite dev 5173 都在跑，且 AI 助手已配置 Key；
+# 未配置时自动 SKIP。会用真实浏览器发一条测试问题并还原聊天历史）
+node tests/e2e_chat_stream.cjs
 ```
 
 ## 本机前提

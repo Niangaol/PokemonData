@@ -1,90 +1,168 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, computed } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
+import { typeColor } from '../theme/types'
 const emit = defineEmits(['select'])
-const itemsS = ref([]), itemsD = ref([]), status = ref(''), loading = ref(false), refreshing = ref(false)
+const API = 'http://localhost:5000'
+
+// 双打口径排行榜：优先 championslab 官方双打天梯，缺失时回落 op.gg 双打榜
+const items = ref([])
+const source = ref('')
+const updatedAt = ref('')
+const status = ref('')
+const loading = ref(false)
+const refreshing = ref(false)
+
 async function load() {
   loading.value = true; status.value = ''
   try {
-    const [s, d] = await Promise.all([
-      fetch('http://localhost:5000/api/battle/opgg-rank?format=single').then(x => x.json()),
-      fetch('http://localhost:5000/api/battle/opgg-double').then(x => x.json())
-    ])
-    itemsS.value = s.items || []; itemsD.value = d.items || []
-    if (!itemsS.value.length && !itemsD.value.length) status.value = '暂无数据，点击更新拉取'
+    let got = null
+    try {
+      const r = await fetch(API + '/api/battle/clab-rank')
+      if (r.ok) {
+        const j = await r.json()
+        if ((j.items || []).length) got = { items: j.items, src: 'championslab', at: j.updatedAt || '' }
+      }
+    } catch { /* 回落 */ }
+    if (!got) {
+      const d = await fetch(API + '/api/battle/opgg-double').then(x => x.json())
+      got = { items: d.items || [], src: 'op.gg', at: '' }
+    }
+    items.value = got.items
+    source.value = got.src
+    updatedAt.value = got.at
+    if (!items.value.length) status.value = '暂无数据，点击刷新拉取'
   } catch { status.value = '加载失败' }
   loading.value = false
 }
+
 async function refresh() {
   refreshing.value = true
-  try { await fetch('http://localhost:5000/api/battle/refresh', { method: 'POST' }); await load() }
-  catch {}
+  try { await fetch(API + '/api/battle/refresh', { method: 'POST' }); await load() }
+  catch { /* 忽略 */ }
   refreshing.value = false
 }
 onMounted(load)
-const TC = { '一般':'#9fa19f','火':'#e8622c','水':'#2f80ed','电':'#f4d23c','草':'#3fa129','冰':'#3fd8ff','格斗':'#bf5548','毒':'#9141cb','地面':'#d97845','飞行':'#8fa8dd','超能力':'#ef4179','虫':'#8cb230','岩石':'#b6a136','幽灵':'#6a5d9c','龙':'#4f60e2','恶':'#5a5465','钢':'#6fa8b8','妖精':'#ef8fb0' }
-const tc = t => TC[t] || '#9ca3af'
+
+const tc = t => typeColor(t)
 const typesOf = s => (s || '').split(',').filter(Boolean)
-const medal = ['🥇','🥈','🥉']
-const imgSrc = r => r.image && r.image.startsWith('http') ? r.image : 'http://localhost:5000' + r.image
+const srcLabel = computed(() => source.value === 'championslab' ? 'championslab · 双打天梯' : 'op.gg · 双打')
+const imgSrc = r => r.image && r.image.startsWith('http') ? r.image : API + r.image
 </script>
+
 <template>
   <div class="page">
-    <div class="toolbar">
-      <h2>🏆 冠军排行榜</h2>
-      <button class="go" :disabled="refreshing" @click="refresh()">{{ refreshing ? '更新中…' : '🔄 更新数据' }}</button>
-      <span v-if="loading" class="spin"></span>
-    </div>
-    <div v-if="status" class="status">{{ status }}</div>
-    <div class="cols">
-      <div class="col">
-        <div class="col-title">🅰️ 单打</div>
-        <div class="list">
-          <div v-for="(i, idx) in itemsS" :key="i.rank" class="row" @click="i.no && emit('select', i.no)">
-            <div class="rk" :class="'r' + (idx < 3 ? idx : 4)">{{ idx < 3 ? medal[idx] : i.rank }}</div>
-            <img class="avatar" :src="imgSrc(i)" loading="lazy"/>
-            <div class="mid">
-              <div class="nm">{{ i.nameZh }} <span v-if="i.delta && i.delta !== '='" class="del" :class="{up: /^\d+$/.test(i.delta) && +i.delta > 0}">{{ i.delta === '新' ? '新' : 'Δ' + i.delta }}</span></div>
-              <div class="chips"><span v-for="tt in typesOf(i.types)" :key="tt" class="tchip" :style="{background: tc(tt)}">{{ tt }}</span></div>
-            </div>
-          </div>
-        </div>
+    <header class="page-hd">
+      <div class="ph-tx">
+        <div class="kicker">CHAMPIONS LADDER</div>
+        <h1>排行榜</h1>
+        <p class="sub">
+          双打使用率梯队 · <em class="src">{{ srcLabel }}</em>
+          <span v-if="updatedAt" class="at">· 更新于 {{ updatedAt }}</span>
+        </p>
       </div>
-      <div class="col">
-        <div class="col-title">🅱️ 双打 <small style="color:#9ca3af;font-weight:400">op.gg</small></div>
-        <div class="list">
-          <div v-for="(i, idx) in itemsD" :key="i.rank" class="row" @click="i.no && emit('select', i.no)">
-            <div class="rk" :class="'r' + (idx < 3 ? idx : 4)">{{ idx < 3 ? medal[idx] : i.rank }}</div>
-            <img class="avatar" :src="imgSrc(i)" loading="lazy"/>
-            <div class="mid">
-              <div class="nm">{{ i.nameZh }} <span v-if="i.usage" class="u2">{{ i.usage }}%</span></div>
-              <div class="chips"><span v-for="tt in typesOf(i.types)" :key="tt" class="tchip" :style="{background: tc(tt)}">{{ tt }}</span></div>
-            </div>
-          </div>
-        </div>
+      <div class="ph-act">
+        <span v-if="items.length" class="count num">{{ items.length }} 只</span>
+        <button class="btn refresh" :disabled="refreshing" @click="refresh()">
+          <span v-if="refreshing || loading" class="spinner"></span>
+          <AppIcon v-else name="refresh" :size="14" />
+          {{ refreshing ? '更新中…' : '刷新数据' }}
+        </button>
       </div>
-    </div>
+    </header>
+
+    <div v-if="status" class="empty-state"><div class="big">{{ status }}</div></div>
+
+    <section v-else class="panel list">
+      <div v-for="(i, idx) in items" :key="i.rank + '-' + i.no" class="row" @click="i.no && emit('select', i.no)">
+        <span class="rank" :class="'rk' + (idx < 3 ? idx : 3)"><b class="num">{{ idx < 3 ? idx + 1 : i.rank }}</b></span>
+        <span class="av">
+          <img v-if="i.image" :src="imgSrc(i)" :alt="i.nameZh" loading="lazy" />
+          <AppIcon v-else name="dot" :size="16" />
+        </span>
+        <span class="mid">
+          <span class="nm">{{ i.nameZh }}</span>
+          <span class="chips">
+            <span v-for="tt in typesOf(i.types)" :key="tt" class="tchip" :style="{ background: tc(tt) }">{{ tt }}</span>
+          </span>
+        </span>
+        <span class="stats">
+          <span v-if="i.usage != null" class="uchip num">{{ i.usage }}%</span>
+          <span v-if="i.winRate != null" class="wchip num">WR {{ i.winRate }}%</span>
+        </span>
+        <span class="bar"><i :style="{ width: Math.min(100, (i.usage || 0)) + '%' }"></i></span>
+      </div>
+    </section>
   </div>
 </template>
+
 <style scoped>
-.page { padding: 18px; max-width: 820px; margin: 0 auto; }
-.toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.toolbar h2 { margin: 0; }
-.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
-.col { min-width: 0; }
-.col-title { font-weight: 800; margin-bottom: 8px; font-size: 15px; }
-select { padding: 7px 12px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; font-size: 13px; }
-.spin { width: 16px; height: 16px; border: 2px solid #dbeafe; border-top-color: #3b6fe0; border-radius: 50%; animation: sp 0.8s linear infinite; }
-@keyframes sp { to { transform: rotate(360deg); } }
-.status { color: #9ca3af; text-align: center; padding: 30px; }
-.list { background: #fff; border-radius: 16px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
-.row { display: grid; grid-template-columns: 46px 56px 1fr; gap: 12px; align-items: center; padding: 9px 16px; border-bottom: 1px solid #f3f4f6; cursor: pointer; transition: background .1s; }
-.row:hover { background: #eef4ff; }
-.rk { font-weight: 800; font-size: 15px; color: #9ca3af; text-align: center; }
-.rk.r0 { font-size: 22px; } .rk.r1 { font-size: 21px; } .rk.r2 { font-size: 20px; }
-.avatar { width: 50px; height: 50px; object-fit: contain; background: #f6f8fb; border-radius: 12px; }
-.nm { font-weight: 700; font-size: 14px; display: flex; gap: 6px; align-items: center; }
-.uchip { background: #fef3c7; color: #b45309; font-size: 10px; padding: 1px 7px; border-radius: 999px; font-weight: 600; }
-.fchip { background: #eef2ff; color: #4f60e2; font-size: 10px; padding: 1px 7px; border-radius: 999px; font-weight: 600; }
-.chips { display: flex; gap: 4px; margin-top: 3px; }
-.tchip { color: #fff; font-size: 10px; padding: 1px 8px; border-radius: 999px; }
+.page { padding: 0 26px 40px; max-width: 1080px; margin: 0 auto; }
+
+/* ---------- 页头 ---------- */
+.page-hd { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; padding: 24px 0 16px; }
+.kicker {
+  font-family: var(--font-disp); font-size: 10.5px; font-weight: 700;
+  letter-spacing: .3em; color: var(--brand); margin-bottom: 3px;
+}
+.page-hd h1 { font-size: 26px; letter-spacing: -.02em; }
+.sub { margin: 3px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.src { font-style: normal; font-weight: 700; color: var(--teal); }
+.at { color: var(--ink-4); }
+.ph-act { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.count { font-size: 12.5px; color: var(--ink-3); font-weight: 700; }
+.refresh:hover:not(:disabled) { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-ink); }
+.refresh:disabled { opacity: 1; color: var(--ink-3); cursor: progress; }
+
+/* ---------- 列表 ---------- */
+.list { overflow: hidden; }
+.row {
+  display: grid; align-items: center; gap: 12px;
+  grid-template-columns: 40px 44px minmax(0, 1fr) auto minmax(70px, 140px);
+  padding: 8px 14px; cursor: pointer;
+  border-top: 1px solid var(--line);
+  transition: background .14s;
+}
+.row:first-child { border-top: 0; }
+.row:hover { background: var(--card-2); }
+
+/* 名次徽章：前三名金 / 银 / 铜 */
+.rank {
+  display: flex; align-items: center; justify-content: center;
+  width: 32px; height: 26px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 800;
+  background: var(--card-2); color: var(--ink-3);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.rank.rk0 { background: linear-gradient(160deg, #f7e3ae, #e6c063); color: #63470c; box-shadow: inset 0 0 0 1px #dcb86a; }
+.rank.rk1 { background: linear-gradient(160deg, #eef1f4, #ccd3da); color: #454d55; box-shadow: inset 0 0 0 1px #c9d0d7; }
+.rank.rk2 { background: linear-gradient(160deg, #f2ddc8, #dcb68c); color: #6b4526; box-shadow: inset 0 0 0 1px #d8b189; }
+
+.av {
+  display: flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 12px;
+  background: var(--card-2); color: var(--ink-4);
+}
+.av img { width: 38px; height: 38px; object-fit: contain; }
+
+.mid { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.nm { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chips { display: flex; gap: 4px; }
+
+.stats { display: flex; gap: 6px; align-items: center; }
+.uchip {
+  font-size: 11.5px; font-weight: 800; color: var(--brand-ink);
+  background: var(--brand-soft); border-radius: 99px; padding: 2px 9px;
+}
+.wchip {
+  font-size: 11px; font-weight: 700; color: var(--teal);
+  background: var(--teal-soft); border-radius: 99px; padding: 2px 9px;
+}
+.bar { height: 6px; border-radius: 99px; background: rgba(24,20,15,.07); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--brand), #e0703f); }
+
+@media (max-width: 780px) {
+  .row { grid-template-columns: 34px 40px minmax(0, 1fr) auto; }
+  .bar { display: none; }
+}
 </style>

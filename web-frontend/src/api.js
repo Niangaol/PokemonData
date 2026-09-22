@@ -60,11 +60,12 @@ export const api = {
   },
   clearChatHistory() { return request('/chat/history', { method: 'DELETE' }); },
   imageUrl(no) { return `${BASE}/pokemon/${no}/image`; },
-  async chatStream(messages, model, onEvent) {
+  async chatStream(messages, model, onEvent, signal) {
     const resp = await fetch(`${BASE}/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, messages }),
+      signal,
     });
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
 
