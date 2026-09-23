@@ -2,6 +2,7 @@
 import { ref, onMounted, nextTick, onUnmounted } from 'vue'
 import { api } from '../api'
 import AppIcon from '../components/AppIcon.vue'
+import { renderMarkdown } from '../markdown'
 
 const messages = ref([])
 const input = ref('')
@@ -253,7 +254,12 @@ onUnmounted(() => clearTimeout(speakTimer))
                 </div>
               </div>
 
-              <div v-if="m.content" class="bubble" :class="{ streaming: m.speaking }">{{ m.content }}</div>
+              <div
+                v-if="m.content"
+                class="bubble md"
+                :class="{ streaming: m.speaking }"
+                v-html="renderMarkdown(m.content)"
+              ></div>
               <div v-else class="bubble waiting">
                 <span class="dots"><i></i><i></i><i></i></span>
                 <span class="st">{{ statusText(m, i) }}</span>
@@ -392,6 +398,46 @@ onUnmounted(() => clearTimeout(speakTimer))
   animation: blink 1s steps(2) infinite;
 }
 @keyframes blink { 0%,49% { opacity: 1; } 50%,100% { opacity: 0; } }
+
+/* ---------- Markdown 正文 ---------- */
+.bubble.md { white-space: normal; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: .5em 0; }
+.md :is(h1, h2, h3, h4, h5) { margin: .9em 0 .45em; line-height: 1.35; letter-spacing: -.01em; }
+.md h1 { font-size: 1.3em; }
+.md h2 { font-size: 1.18em; }
+.md h3 { font-size: 1.07em; }
+.md h4, .md h5 { font-size: 1em; }
+.md :is(ul, ol) { margin: .5em 0; padding-left: 1.35em; }
+.md li { margin: .22em 0; }
+.md li::marker { color: var(--brand); }
+.md strong { font-weight: 700; }
+.md em { font-style: italic; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: .9em 0; }
+.md a { color: var(--brand); text-decoration: underline; text-underline-offset: 2px; }
+.md blockquote {
+  margin: .55em 0; padding: .1em .9em; border-left: 3px solid var(--brand);
+  background: var(--card-2); border-radius: 0 8px 8px 0; color: var(--ink-2);
+}
+.md blockquote > :first-child { margin-top: .4em; }
+.md blockquote > :last-child { margin-bottom: .4em; }
+.md code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+  font-size: .9em; background: rgba(24,20,15,.07);
+  padding: .13em .4em; border-radius: 5px; word-break: break-word;
+}
+.md pre {
+  margin: .6em 0; padding: 11px 13px; border-radius: 10px; overflow-x: auto;
+  background: #26211c; border: 1px solid #17130f;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
+}
+.md pre code { display: block; background: transparent; padding: 0; color: #f2ebdf; font-size: 12.5px; line-height: 1.6; }
+.md table { display: block; overflow-x: auto; border-collapse: collapse; margin: .6em 0; font-size: .95em; }
+.md :is(th, td) { border: 1px solid var(--line-2); padding: 5px 11px; text-align: left; white-space: nowrap; }
+.md th { background: var(--card-2); font-weight: 700; }
+.md tbody tr:nth-child(even) { background: rgba(24,20,15,.025); }
+.md img { max-width: 100%; border-radius: 8px; }
 
 .bubble.waiting { display: inline-flex; align-items: center; gap: 10px; }
 .dots { display: inline-flex; gap: 4px; }
