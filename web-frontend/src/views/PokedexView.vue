@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { api } from '../api'
 import AppIcon from '../components/AppIcon.vue'
-import { TYPE_ORDER, typeColor, rgba, lighten } from '../theme/types'
+import { TYPE_ORDER, typeColor, rgba } from '../theme/types'
 import { pokeTint } from '../theme/pokemon'
 
 const emit = defineEmits(['select'])
@@ -17,6 +17,7 @@ const descending = ref(false)
 const pickedTypes = ref([])
 const favOnly = ref(false)
 const mode = ref('grid')
+const searchEl = ref(null)
 let timer = null
 
 const SORTS = [
@@ -33,12 +34,12 @@ const SORTS = [
 ]
 
 const STAT_CELLS = [
-  { key: 'hp', label: 'HP', color: '#cf4b4b' },
-  { key: 'attack', label: '攻击', color: '#dd8a2b' },
-  { key: 'defense', label: '防御', color: '#c9a52f' },
-  { key: 'spAttack', label: '特攻', color: '#3d86c9' },
-  { key: 'spDefense', label: '特防', color: '#3f9a63' },
-  { key: 'speed', label: '速度', color: '#8f63c9' },
+  { key: 'hp', short: 'HP', label: 'HP', color: '#c24a3d' },
+  { key: 'attack', short: 'AT', label: '攻击', color: '#c97a24' },
+  { key: 'defense', short: 'DF', label: '防御', color: '#a88a22' },
+  { key: 'spAttack', short: 'SA', label: '特攻', color: '#315fbe' },
+  { key: 'spDefense', short: 'SD', label: '特防', color: '#2f7b58' },
+  { key: 'speed', short: 'SP', label: '速度', color: '#7a53b8' },
 ]
 
 async function load() {
@@ -55,7 +56,7 @@ async function load() {
     items.value = data.items || []
     total.value = data.total || 0
   } catch (e) {
-    failed.value = '无法连接本机数据服务（localhost:5000）'
+    failed.value = e.message || '无法连接本机数据服务'
     items.value = []
     total.value = 0
   } finally {
@@ -81,11 +82,14 @@ function toggleFav() { favOnly.value = !favOnly.value; load() }
 function clearAll() { search.value = ''; pickedTypes.value = []; favOnly.value = false; load() }
 
 const activeFilters = computed(() => pickedTypes.value.length + (favOnly.value ? 1 : 0) + (search.value.trim() ? 1 : 0))
+const sortLabel = computed(() => SORTS.find(s => s.key === sortBy.value)?.label || '图鉴编号')
 
 async function toggleFavorite(p, ev) {
   ev.stopPropagation()
-  const r = await api.toggleFavorite(p.nationalNo)
-  p.isFavorite = r.isFavorite
+  try {
+    const r = await api.toggleFavorite(p.nationalNo)
+    p.isFavorite = r.isFavorite
+  } catch { /* keep current state on failure */ }
 }
 
 function pad(no) { return '#' + String(no).padStart(4, '0') }
@@ -98,26 +102,21 @@ function cardVars(p) {
     '--pa': t.a,
     '--pb': t.b,
     '--pwash': t.wash,
-    '--pwash-hover': t.washHover,
-    '--pglow': rgba(t.a, .28),
   }
 }
 function artGlow(p) {
   const t = pokeTint(p.nationalNo, 0, p.types)
-  return { background: 'radial-gradient(circle at 50% 62%, ' + rgba(t.a, .45) + ', transparent 64%)' }
+  return { background: 'radial-gradient(circle at 50% 60%, ' + rgba(t.a, .28) + ', transparent 66%)' }
 }
-function barWidth(v) { return Math.max(6, Math.min(100, (Number(v) || 0) / 155 * 100)) + '%' }
+function barHeight(v) { return Math.max(9, Math.min(100, (Number(v) || 0) / 160 * 100)) + '%' }
 function typeStyle(t) { return { background: typeColor(t) } }
-function typeGhost(t) {
+function typeFilterStyle(t) {
   const c = typeColor(t)
-  if (pickedTypes.value.includes(t)) return { background: c, borderColor: c, color: '#fff' }
-  return { borderColor: rgba(c, .38), color: '#3d362e', background: lighten(c, .93) }
+  return { '--tc': c, borderColor: pickedTypes.value.includes(t) ? c : rgba(c, .42) }
 }
-
-const searchEl = ref(null)
 
 function onKey(e) {
-  if (e.key === '/' && document.activeElement?.tagName !== 'INPUT') {
+  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
     e.preventDefault()
     nextTick(() => searchEl.value?.focus())
   }
@@ -133,122 +132,193 @@ onUnmounted(() => { clearTimeout(timer); window.removeEventListener('keydown', o
 </script>
 
 <template>
-  <div class="dex">
-    <header class="page-hd">
+  <div class="dex page">
+    <header class="page-head">
       <div class="ph-tx">
-        <div class="kicker">CHAMPIONS DEX</div>
-        <h1>图鉴</h1>
-        <p class="sub">
-          共 <b class="num">{{ total }}</b> 只冠军可用宝可梦
+        <h1 class="page-title">图鉴</h1>
+        <p class="page-sub">
+          共 <b>{{ total }}</b> 只可查询宝可梦 · 50 级 SP 规则环境
           <span v-if="activeFilters" class="filtered">· 已筛选 {{ activeFilters }} 项</span>
         </p>
       </div>
-      <div class="ph-act">
-        <button class="btn sm" :class="{ on: favOnly }" @click="toggleFav" title="只看收藏">
-          <AppIcon name="heart" :size="14" /> 收藏
+      <div class="page-actions">
+        <button class="btn sm" :class="{ on: favOnly }" @click="toggleFav" :aria-pressed="favOnly">
+          <AppIcon :name="favOnly ? 'heart-filled' : 'heart'" :size="14" /> 只看收藏
         </button>
-        <div class="seg">
-          <button :class="{ on: mode === 'grid' }" @click="mode = 'grid'" title="卡片视图"><AppIcon name="grid" :size="14" /></button>
-          <button :class="{ on: mode === 'list' }" @click="mode = 'list'" title="列表视图"><AppIcon name="rows" :size="14" /></button>
+        <div class="seg" role="group" aria-label="视图切换">
+          <button :class="{ on: mode === 'grid' }" @click="mode = 'grid'" title="卡片视图" aria-label="卡片视图">
+            <AppIcon name="grid" :size="14" />
+          </button>
+          <button :class="{ on: mode === 'list' }" @click="mode = 'list'" title="列表视图" aria-label="列表视图">
+            <AppIcon name="rows" :size="14" />
+          </button>
         </div>
       </div>
     </header>
 
-    <div class="controls">
-      <div class="search">
-        <AppIcon name="search" :size="16" class="s-ic" />
-        <input ref="searchEl" v-model="search" placeholder="搜索名称或编号…" @input="onSearchInput" @keyup.enter="load" />
-        <button v-if="search" class="clr" @click="search = ''; load()"><AppIcon name="close" :size="13" /></button>
+    <section class="command-bar" aria-label="图鉴筛选">
+      <div class="search-box">
+        <AppIcon name="search" :size="15" />
+        <input
+          ref="searchEl" v-model="search"
+          placeholder="搜索名称或编号…"
+          @input="onSearchInput" @keyup.enter="load"
+        />
+        <button v-if="search" class="search-clear" @click="search = ''; load()" aria-label="清空搜索">
+          <AppIcon name="close" :size="12" />
+        </button>
         <kbd v-else>/</kbd>
       </div>
-      <div class="sorts">
-        <select :value="sortBy" @change="setSort($event.target.value)">
+
+      <div class="sort-group">
+        <span class="data-label">排序</span>
+        <select :value="sortBy" @change="setSort($event.target.value)" aria-label="排序方式">
           <option v-for="s in SORTS" :key="s.key" :value="s.key">{{ s.label }}</option>
         </select>
-        <button class="btn sm" @click="toggleOrder" :title="descending ? '降序' : '升序'">
+        <button class="btn sm" @click="toggleOrder" :title="descending ? '当前降序' : '当前升序'">
           <AppIcon name="swap" :size="13" /> {{ descending ? '降序' : '升序' }}
         </button>
       </div>
-    </div>
 
-    <div class="typebar">
+      <button v-if="activeFilters" class="btn ghost sm clear-btn" @click="clearAll">
+        清空筛选
+      </button>
+    </section>
+
+    <div class="type-band" role="group" aria-label="按属性筛选">
+      <button
+        class="type-filter all" :class="{ on: !pickedTypes.length }"
+        @click="pickedTypes = []; load()"
+      >全部</button>
       <button
         v-for="t in TYPE_ORDER" :key="t"
-        class="tbody-chip" :class="{ on: pickedTypes.includes(t) }"
-        :style="typeGhost(t)" @click="toggleType(t)"
+        class="type-filter" :class="{ on: pickedTypes.includes(t) }"
+        :style="typeFilterStyle(t)" @click="toggleType(t)"
+        :aria-pressed="pickedTypes.includes(t)"
       >{{ t }}</button>
-      <button v-if="activeFilters" class="clr-all" @click="clearAll">清空筛选</button>
+    </div>
+
+    <div class="roster-meta">
+      <span class="data-label">{{ loading ? 'SYNCING' : 'ROSTER READY' }}</span>
+      <span class="meta-line">
+        {{ sortLabel }} · {{ descending ? '降序' : '升序' }}
+        <template v-if="pickedTypes.length"> · {{ pickedTypes.join(' / ') }}</template>
+      </span>
+      <span class="meta-count num">{{ items.length }}<small> / {{ total }}</small></span>
     </div>
 
     <div v-if="failed" class="empty-state">
-      <div class="big">{{ failed }}</div>
-      <div>请先运行 start-services.bat 启动后端（端口 5000）</div>
+      <div class="big">无法读取图鉴数据</div>
+      <p class="hint">{{ failed }}。请确认本机 5000 端口服务已启动。</p>
+      <button class="btn sm retry" @click="load">重新连接</button>
     </div>
 
-    <div v-else-if="loading && !items.length" class="loading-row"><span class="spinner"></span> 正在读取图鉴…</div>
+    <div v-else-if="loading && !items.length" class="loading-row">
+      <span class="spinner"></span> 正在读取图鉴…
+    </div>
 
     <div v-else-if="!items.length" class="empty-state">
       <div class="big">没有符合条件的宝可梦</div>
-      <div>换个关键词或清空筛选试试</div>
+      <p class="hint">换个关键词，或清空属性与收藏筛选。</p>
+      <button v-if="activeFilters" class="btn sm retry" @click="clearAll">清空筛选</button>
     </div>
 
-    <!-- 卡片视图 -->
-    <div v-else-if="mode === 'grid'" class="grid" :class="{ busy: loading }">
+    <!-- roster cards -->
+    <div v-else-if="mode === 'grid'" class="deck" :class="{ busy: loading }">
       <article
         v-for="p in items" :key="p.nationalNo"
-        class="card" :style="cardVars(p)" @click="emit('select', p.nationalNo)"
+        class="mon-card" :style="cardVars(p)"
+        role="button" tabindex="0" :aria-label="p.nameZh + ' 详情'"
+        @click="emit('select', p.nationalNo)"
+        @keydown.enter.prevent="emit('select', p.nationalNo)"
+        @keydown.space.prevent="emit('select', p.nationalNo)"
       >
-        <span class="accent"></span>
+        <span class="type-stripe" aria-hidden="true"></span>
         <div class="card-top">
           <span class="no num">{{ pad(p.nationalNo) }}</span>
-          <button class="heart" :class="{ on: p.isFavorite }" @click="toggleFavorite(p, $event)" title="收藏">
-            <AppIcon :name="p.isFavorite ? 'heart-filled' : 'heart'" :size="15" />
+          <button
+            class="fav" :class="{ on: p.isFavorite }"
+            :aria-label="p.isFavorite ? '取消收藏' : '收藏'"
+            @click="toggleFavorite(p, $event)"
+          >
+            <AppIcon :name="p.isFavorite ? 'heart-filled' : 'heart'" :size="14" />
           </button>
         </div>
+
         <div class="art">
           <span class="halo" :style="artGlow(p)"></span>
           <img :src="img(p.nationalNo)" :alt="p.nameZh" loading="lazy" />
         </div>
-        <div class="meta">
+
+        <div class="card-body">
           <div class="names">
             <h3>{{ p.nameZh }}</h3>
             <span class="en">{{ titleEn(p.nameEn) }}</span>
+            <span class="gen-chip">G{{ p.gen }}</span>
           </div>
           <div class="chips">
-            <span v-for="t in p.types" :key="t" class="tchip" :style="typeStyle(t)">{{ t }}</span>
+            <span v-for="t in p.types" :key="t" class="type-tag" :style="typeStyle(t)">{{ t }}</span>
+            <span v-if="p.category" class="meta-chip">{{ p.category }}</span>
           </div>
         </div>
-        <div class="bars">
-          <span v-for="c in STAT_CELLS" :key="c.key" class="bar" :title="c.label + ' ' + p[c.key]">
-            <i :style="{ width: barWidth(p[c.key]), background: c.color }"></i>
+
+        <div class="stat-strip" aria-label="种族值六维">
+          <span v-for="c in STAT_CELLS" :key="c.key" class="lane" :title="c.label + ' ' + p[c.key]">
+            <span class="lane-track"><i :style="{ height: barHeight(p[c.key]), background: c.color }"></i></span>
+            <b>{{ c.short }}</b>
+            <em class="num">{{ p[c.key] }}</em>
           </span>
         </div>
+
         <div class="card-foot">
-          <span class="ft-l">种族值</span>
-          <b class="num">{{ p.statTotal }}</b>
+          <span>BST <b class="num">{{ p.statTotal }}</b></span>
+          <span class="foot-meta">{{ p.heightCm ? (p.heightCm / 100).toFixed(1) + 'm' : '—' }} / {{ p.weightKg ? p.weightKg.toFixed(1) + 'kg' : '—' }}</span>
+          <span v-if="p.catchRate" class="foot-catch">捕获 {{ p.catchRate }}</span>
         </div>
       </article>
     </div>
 
-    <!-- 列表视图 -->
-    <div v-else class="list" :class="{ busy: loading }">
-      <div v-for="p in items" :key="p.nationalNo" class="row" :style="cardVars(p)" @click="emit('select', p.nationalNo)">
-        <span class="r-no num">{{ pad(p.nationalNo) }}</span>
-        <span class="r-art"><img :src="img(p.nationalNo)" :alt="p.nameZh" loading="lazy" /></span>
-        <span class="r-name">
-          {{ p.nameZh }}
+    <!-- roster ledger -->
+    <div v-else class="ledger" :class="{ busy: loading }">
+      <div class="ledger-head" aria-hidden="true">
+        <span>#</span>
+        <span></span>
+        <span>宝可梦</span>
+        <span>属性</span>
+        <span>六维</span>
+        <span class="ta-r">BST</span>
+        <span></span>
+      </div>
+      <div
+        v-for="p in items" :key="p.nationalNo"
+        class="ledger-row" :style="cardVars(p)"
+        role="button" tabindex="0" :aria-label="p.nameZh + ' 详情'"
+        @click="emit('select', p.nationalNo)"
+        @keydown.enter.prevent="emit('select', p.nationalNo)"
+        @keydown.space.prevent="emit('select', p.nationalNo)"
+      >
+        <span class="l-no num">{{ pad(p.nationalNo) }}</span>
+        <span class="l-art"><img :src="img(p.nationalNo)" :alt="p.nameZh" loading="lazy" /></span>
+        <span class="l-name">
+          <b>{{ p.nameZh }} <i class="gen-inline">G{{ p.gen }}</i></b>
           <small>{{ titleEn(p.nameEn) }}</small>
+          <small class="l-cat">{{ p.category }} · {{ p.heightCm ? (p.heightCm / 100).toFixed(1) + 'm' : '—' }} / {{ p.weightKg ? p.weightKg.toFixed(1) + 'kg' : '—' }}</small>
         </span>
-        <span class="r-types">
-          <span v-for="t in p.types" :key="t" class="tchip" :style="typeStyle(t)">{{ t }}</span>
+        <span class="l-types">
+          <span v-for="t in p.types" :key="t" class="type-tag" :style="typeStyle(t)">{{ t }}</span>
         </span>
-        <span class="r-bars">
-          <span v-for="c in STAT_CELLS" :key="c.key" class="bar" :title="c.label + ' ' + p[c.key]">
-            <i :style="{ width: barWidth(p[c.key]), background: c.color }"></i>
+        <span class="stat-strip compact">
+          <span v-for="c in STAT_CELLS" :key="c.key" class="lane" :title="c.label + ' ' + p[c.key]">
+            <span class="lane-track"><i :style="{ height: barHeight(p[c.key]), background: c.color }"></i></span>
+            <b>{{ c.short }}</b>
           </span>
         </span>
-        <span class="r-total num">{{ p.statTotal }}</span>
-        <button class="heart sm" :class="{ on: p.isFavorite }" @click="toggleFavorite(p, $event)">
+        <span class="l-total num">{{ p.statTotal }}</span>
+        <button
+          class="fav" :class="{ on: p.isFavorite }"
+          :aria-label="p.isFavorite ? '取消收藏' : '收藏'"
+          @click="toggleFavorite(p, $event)"
+        >
           <AppIcon :name="p.isFavorite ? 'heart-filled' : 'heart'" :size="14" />
         </button>
       </div>
@@ -257,179 +327,385 @@ onUnmounted(() => { clearTimeout(timer); window.removeEventListener('keydown', o
 </template>
 
 <style scoped>
-.dex { padding: 0 26px 40px; max-width: 1560px; margin: 0 auto; }
+.filtered { color: var(--signal); font-weight: 700; }
 
-/* ---------- 页头 ---------- */
-.page-hd {
-  display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap;
-  padding: 24px 0 16px;
+/* ---------- command bar ---------- */
+.command-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
 }
-.kicker {
-  font-family: var(--font-disp); font-size: 10.5px; font-weight: 700;
-  letter-spacing: .3em; color: var(--brand); margin-bottom: 3px;
+.command-bar .search-box { flex: 1; min-width: 230px; }
+.search-clear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-4);
+  cursor: pointer;
 }
-.page-hd h1 { font-size: 26px; letter-spacing: -.02em; }
-.sub { margin: 3px 0 0; font-size: 12.5px; color: var(--ink-3); }
-.sub b { color: var(--ink); font-size: 14px; }
-.filtered { color: var(--brand); }
-.ph-act { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.btn.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-ink); }
-.seg { display: flex; padding: 2px; gap: 2px; background: var(--paper-2); border-radius: 9px; border: 1px solid var(--line); }
-.seg button {
-  display: flex; align-items: center; justify-content: center;
-  width: 30px; height: 26px; border: 0; border-radius: 7px; cursor: pointer;
-  background: transparent; color: var(--ink-3);
-}
-.seg button.on { background: var(--card); color: var(--ink); box-shadow: var(--sh-1); }
+.search-clear:hover { color: var(--ink); }
 
-/* ---------- 控件 ---------- */
-.controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 11px; }
-.search {
-  flex: 1; min-width: 240px; display: flex; align-items: center; gap: 9px;
-  background: var(--card); border: 1px solid var(--line-2); border-radius: 11px;
-  padding: 0 11px; height: 40px; box-shadow: var(--sh-1);
-  transition: border-color .15s, box-shadow .15s;
-}
-.search:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(200,69,47,.13); }
-.s-ic { color: var(--ink-3); }
-.search input {
-  flex: 1; border: 0; background: transparent; padding: 0; font-size: 14px;
-  outline: none; box-shadow: none;
-}
-.search input:focus { box-shadow: none; }
-.search kbd {
-  font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-4);
-  border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px;
-  padding: 1px 6px; background: var(--card-2);
-}
-.clr { border: 0; background: transparent; color: var(--ink-4); cursor: pointer; display: flex; }
-.clr:hover { color: var(--ink); }
-.sorts { display: flex; gap: 8px; align-items: center; }
-.sorts select { height: 40px; border-radius: 11px; }
+.sort-group { display: flex; align-items: center; gap: 8px; }
+.sort-group .data-label { white-space: nowrap; }
+.sort-group select { height: 38px; min-width: 126px; }
+.clear-btn { color: var(--signal); }
 
-/* ---------- 属性筛选条 ---------- */
-.typebar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
-.tbody-chip {
-  height: 27px; padding: 0 12px; border-radius: 99px; cursor: pointer;
-  border: 1px solid var(--line-2); background: var(--card);
-  font-size: 12px; font-weight: 700; letter-spacing: .03em;
-  transition: transform .12s, box-shadow .15s, background .15s;
+/* ---------- type band ---------- */
+.type-band {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 18px;
 }
-.tbody-chip:hover { transform: translateY(-1px); box-shadow: var(--sh-1); }
-.tbody-chip.on { box-shadow: var(--sh-2); text-shadow: 0 1px 1px rgba(0,0,0,.2); }
-.clr-all {
-  height: 27px; padding: 0 12px; border-radius: 99px; cursor: pointer;
-  border: 1px dashed var(--line-2); background: transparent;
-  color: var(--ink-3); font-size: 12px;
+.type-filter {
+  position: relative;
+  height: 29px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-bottom: 3px solid var(--tc, var(--line));
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background .14s, color .14s, border-color .14s;
 }
-.clr-all:hover { color: var(--brand); border-color: var(--brand); }
+.type-filter:hover { background: var(--surface-2); color: var(--ink); }
+.type-filter.on {
+  background: var(--tc, var(--pitch));
+  border-color: var(--tc, var(--pitch));
+  color: #fff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, .18);
+}
+.type-filter.all { --tc: var(--ink-3); }
+.type-filter.all.on { background: var(--ink); border-color: var(--ink); }
 
-.loading-row {
-  display: flex; align-items: center; justify-content: center; gap: 9px;
-  padding: 60px; color: var(--ink-3); font-size: 13.5px;
+.roster-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
 }
+.roster-meta .meta-line { font-size: 11.5px; color: var(--ink-3); }
+.meta-count {
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.meta-count small { font-size: 11px; color: var(--ink-3); font-weight: 600; }
 
-/* ---------- 卡片网格 ---------- */
-.grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 14px;
-  transition: opacity .18s;
+/* ---------- cards ---------- */
+.deck {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+  gap: 12px;
+  transition: opacity .16s;
 }
-.grid.busy, .list.busy { opacity: .5; }
+.deck.busy, .ledger.busy { opacity: .45; pointer-events: none; }
 
-.card {
-  position: relative; overflow: hidden; cursor: pointer;
-  border: 1px solid var(--line); border-radius: 16px;
-  background: var(--pwash);
-  box-shadow: var(--sh-1);
-  transition: transform .18s cubic-bezier(.2,.8,.3,1), box-shadow .2s, border-color .2s;
+.mon-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 11px 13px 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  cursor: pointer;
+  transition: border-color .16s, background .16s, box-shadow .16s;
 }
-.card:hover {
-  transform: translateY(-4px);
+.mon-card:hover,
+.mon-card:focus-visible {
   border-color: var(--pa);
-  box-shadow: 0 3px 8px -2px var(--pglow), 0 18px 34px -20px var(--pglow), var(--sh-1);
-  background: var(--pwash-hover);
+  background: var(--surface);
+  box-shadow: var(--shadow-print);
+  outline: none;
 }
-.accent {
-  position: absolute; left: 0; right: 0; top: 0; height: 4px;
+.type-stripe {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
   background: linear-gradient(90deg, var(--pa), var(--pb));
 }
+
 .card-top {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 11px 12px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
 }
 .no {
-  font-size: 11.5px; font-weight: 700; letter-spacing: .06em;
-  color: var(--ink-3); opacity: .9;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--ink-3);
 }
-.heart {
-  border: 0; background: transparent; cursor: pointer; display: flex;
-  color: var(--ink-4); opacity: 0; transform: scale(.9);
-  transition: opacity .15s, transform .15s, color .15s;
+.fav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-4);
+  cursor: pointer;
+  opacity: .55;
+  transition: opacity .14s, color .14s, transform .14s;
 }
-.card:hover .heart, .heart.on { opacity: 1; transform: none; }
-.heart.on { color: var(--brand); }
-.heart:hover { color: var(--brand); transform: scale(1.12); }
+.mon-card:hover .fav { opacity: 1; }
+.fav:hover { color: var(--signal); transform: scale(1.08); }
+.fav.on { opacity: 1; color: var(--signal); }
 
-.art { position: relative; height: 124px; display: flex; align-items: center; justify-content: center; }
-.halo { position: absolute; inset: 5% 8% 0; border-radius: 50%; }
+.art {
+  position: relative;
+  height: 124px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 2px -13px 0;
+  background: var(--pwash);
+}
+.halo { position: absolute; inset: 4% 16% 0; border-radius: 50%; }
 .art img {
-  position: relative; width: 112px; height: 112px; object-fit: contain;
-  transition: transform .22s cubic-bezier(.2,.8,.3,1);
-  filter: drop-shadow(0 6px 10px rgba(60,45,30,.18));
+  position: relative;
+  width: 108px;
+  height: 108px;
+  object-fit: contain;
+  filter: drop-shadow(0 7px 10px rgba(17, 26, 21, .16));
+  transition: transform .18s cubic-bezier(.2, .8, .3, 1);
 }
-.card:hover .art img { transform: scale(1.07) translateY(-2px); }
+.mon-card:hover .art img { transform: translateY(-3px) scale(1.035); }
 
-.meta { padding: 0 13px; }
-.names { display: flex; align-items: baseline; gap: 7px; }
-.names h3 { font-size: 16px; letter-spacing: .01em; }
+.card-body { padding: 11px 0 0; }
+.names { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.names h3 {
+  font-size: 16.5px;
+  font-weight: 800;
+  letter-spacing: -.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .names .en {
-  font-family: var(--font-disp); font-size: 10.5px; color: var(--ink-3);
-  letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: .02em;
+  color: var(--ink-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.chips { display: flex; gap: 4px; margin-top: 6px; }
+.gen-chip {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  color: var(--ink-4);
+  border: 1px solid var(--line);
+  padding: 0 3px;
+  line-height: 13px;
+}
+.meta-chip {
+  align-self: center;
+  font-size: 9.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chips { display: flex; gap: 4px; margin-top: 7px; flex-wrap: wrap; min-height: 18px; }
 
-.bars { display: flex; gap: 3px; padding: 11px 13px 0; }
-.bar { flex: 1; height: 4px; border-radius: 99px; background: rgba(24,20,15,.075); overflow: hidden; }
-.bar i { display: block; height: 100%; border-radius: 99px; opacity: .92; }
-
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.lane { display: flex; flex-direction: column; align-items: stretch; gap: 3px; min-width: 0; }
+.lane-track {
+  display: flex;
+  align-items: flex-end;
+  height: 23px;
+  background: rgba(17, 26, 21, .055);
+  overflow: hidden;
+}
+.lane-track i { display: block; width: 100%; opacity: .9; }
+.lane b {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ink-4);
+  letter-spacing: .02em;
+}
+.lane em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ink-2);
+  line-height: 1;
+}
 .card-foot {
-  display: flex; align-items: baseline; justify-content: space-between;
-  padding: 8px 13px 11px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 9px;
+  padding: 7px 0 9px;
+  border-top: 1px solid var(--line);
 }
-.ft-l { font-size: 10.5px; color: var(--ink-3); letter-spacing: .06em; }
-.card-foot b { font-size: 15px; color: var(--ink); }
+.card-foot span {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--ink-4);
+}
+.card-foot b { font-size: 16px; font-weight: 700; color: var(--ink); line-height: 1; }
+.foot-meta { margin-left: auto; color: var(--ink-3) !important; }
+.foot-catch { color: var(--ink-4) !important; }
 
-/* ---------- 列表视图 ---------- */
-.list { display: flex; flex-direction: column; gap: 5px; }
-.row {
-  display: grid; align-items: center; gap: 12px;
-  grid-template-columns: 58px 46px minmax(120px, 1.1fr) 130px minmax(140px, 1.6fr) 52px 26px;
-  padding: 7px 14px 7px 4px;
-  border: 1px solid var(--line); border-radius: 12px;
-  background: var(--pwash); cursor: pointer;
-  transition: transform .14s, box-shadow .18s, border-color .18s;
+/* ---------- ledger ---------- */
+.ledger {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: opacity .16s;
 }
-.row:hover { transform: translateX(3px); border-color: var(--pa); box-shadow: 0 8px 20px -14px var(--pglow); }
-.r-no { text-align: center; font-size: 11.5px; font-weight: 700; color: var(--ink-3); }
-.r-art { display: flex; align-items: center; justify-content: center; }
-.r-art img { width: 40px; height: 40px; object-fit: contain; }
-.r-name { font-size: 14px; font-weight: 700; display: flex; flex-direction: column; }
-.r-name small { font-family: var(--font-disp); font-size: 10px; color: var(--ink-3); font-weight: 600; letter-spacing: .04em; }
-.r-types { display: flex; gap: 4px; }
-.r-bars { display: flex; gap: 3px; }
-.r-bars .bar { height: 5px; }
-.r-total { text-align: right; font-weight: 700; font-size: 14.5px; }
-.row .heart { opacity: 0; }
-.row:hover .heart { opacity: 1; }
+.ledger-head {
+  display: grid;
+  grid-template-columns: 56px 42px minmax(140px, 1.1fr) 134px minmax(190px, 1.6fr) 54px 30px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 13px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: .06em;
+}
+.ledger-head .ta-r { text-align: right; }
+.ledger-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 56px 42px minmax(140px, 1.1fr) 134px minmax(190px, 1.6fr) 54px 30px;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 13px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  transition: background .13s;
+}
+.ledger-row:last-child { border-bottom: 0; }
+.ledger-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  background: var(--pa);
+  opacity: 0;
+  transition: opacity .13s;
+}
+.ledger-row:hover,
+.ledger-row:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+.ledger-row:hover::before,
+.ledger-row:focus-visible::before { opacity: 1; }
+.l-no {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-3);
+  text-align: center;
+}
+.l-art {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pwash);
+}
+.l-art img { width: 36px; height: 36px; object-fit: contain; }
+.l-name { display: flex; flex-direction: column; min-width: 0; }
+.l-name b { font-size: 13.5px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gen-inline { font-style: normal; font-family: var(--font-mono); font-size: 8.5px; color: var(--ink-4); font-weight: 600; margin-left: 3px; }
+.l-name small {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--ink-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.l-name small.l-cat { font-family: var(--font-body); font-size: 9.5px; color: var(--ink-3); }
+.l-types { display: flex; gap: 4px; flex-wrap: wrap; }
+.stat-strip.compact {
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+  gap: 4px;
+}
+.stat-strip.compact .lane-track { height: 17px; }
+.stat-strip.compact .lane b { display: none; }
+.l-total { text-align: right; font-size: 14px; font-weight: 700; }
+.ledger-row .fav { justify-self: end; }
+
+.retry { margin-top: 12px; }
 
 @media (max-width: 1100px) {
-  .grid { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
-  .row { grid-template-columns: 52px 42px 1fr 120px 52px; }
-  .r-bars { display: none; }
+  .deck { grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); }
+  .ledger-head, .ledger-row {
+    grid-template-columns: 50px 38px minmax(120px, 1fr) 112px 54px 30px;
+  }
+  .ledger-head > :nth-child(5), .ledger-row > .stat-strip { display: none; }
 }
+
 @media (max-width: 760px) {
-  .dex { padding: 0 14px 32px; }
-  .row { grid-template-columns: 46px 38px 1fr 46px; }
-  .r-types { display: none; }
+  .type-band { gap: 3px; }
+  .type-filter { height: 27px; padding: 0 8px; font-size: 11px; }
+  .deck { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .mon-card { padding: 9px 10px 0; }
+  .art { height: 104px; margin: 2px -10px 0; }
+  .art img { width: 92px; height: 92px; }
+  .names h3 { font-size: 15px; }
+  .names .en { display: none; }
+  .card-foot b { font-size: 15px; }
+  .sort-group { flex: 1; }
+  .sort-group select { flex: 1; }
+  .ledger-head, .ledger-row {
+    grid-template-columns: 44px 34px minmax(100px, 1fr) 46px 28px;
+    gap: 8px;
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+  .ledger-head > :nth-child(4), .ledger-row > .l-types { display: none; }
 }
 </style>

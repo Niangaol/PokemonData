@@ -18,11 +18,25 @@ public class MoveEntry
     public string? Power { get; set; }
     public string? Accuracy { get; set; }
     public string? Pp { get; set; }
+    public int PowerValue { get; set; }
+    public int AccuracyValue { get; set; }
+    public int PpValue { get; set; }
+    public int? PpMax { get; set; }
+    public bool IsDamaging { get; set; }
+    public string? Range { get; set; }
+    public string? AdditionalEffect { get; set; }
+    public string? Details { get; set; }
+    public string? MoveChanges { get; set; }
+    public List<string> Flags { get; set; } = new();
+    public List<string> Sources { get; set; } = new();
+    public List<string> FormKeys { get; set; } = new();
+    public bool HasDetail { get; set; }
+    public string? RawName { get; set; }
 
     /// <summary>招式效果描述（特殊效果说明）。</summary>
     public string? Description { get; set; }
 
-    /// <summary>结构化效果标签（来自 PokeAPI，如 "30% 麻痹"、"容易击中要害"）。</summary>
+    /// <summary>结构化效果标签（来自原始数据的招式判定 flags）。</summary>
     public List<string> EffectTags { get; set; } = new();
 
     /// <summary>蛋招式：可遗传的亲代宝可梦名。</summary>

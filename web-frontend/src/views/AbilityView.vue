@@ -4,7 +4,7 @@ const items = ref([])
 const status = ref('加载中...')
 async function load() {
   try {
-    const r = await fetch('http://localhost:5000/api/battle/abilities').then(x=>x.json())
+    const r = await fetch('http://127.0.0.1:5000/api/battle/abilities').then(x=>x.json())
     items.value = r.items || []
     status.value = ''
   } catch(e) { status.value = '加载失败' }

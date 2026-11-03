@@ -4,8 +4,22 @@ namespace PokemonDex.Core.Models;
 public class PokemonForm
 {
     public string Name { get; set; } = "";
+    public string Key { get; set; } = "";
     public string[] Types { get; set; } = Array.Empty<string>();
     public List<Ability> Abilities { get; set; } = new();
+    public int Hp { get; set; }
+    public int Attack { get; set; }
+    public int Defense { get; set; }
+    public int SpAttack { get; set; }
+    public int SpDefense { get; set; }
+    public int Speed { get; set; }
+    public int StatTotal => Hp + Attack + Defense + SpAttack + SpDefense + Speed;
+    public string StatsSource { get; set; } = "base";
+    public bool IsMega { get; set; }
+    public bool IsGmax { get; set; }
+    public bool IsRegional { get; set; }
+    public bool IsCosmetic { get; set; }
+    public bool BattleEligible { get; set; } = true;
     /// <summary>原始身高文本（如 "0.4m"）。</summary>
     public string? Height { get; set; }
     /// <summary>原始体重文本（如 "6.0kg"）。</summary>

@@ -37,8 +37,13 @@ async function launchBrowser() {
       .sort()
       .map(d => path.join(dir, d, 'chrome-win64', 'chrome.exe'))
       .find(p => fs.existsSync(p));
-    if (!cand) throw new Error('找不到可用的 chromium');
-    return chromium.launch({ executablePath: cand });
+    if (cand) return chromium.launch({ executablePath: cand });
+    const system = [
+      'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+      'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    ].find(p => fs.existsSync(p));
+    if (!system) throw new Error('找不到可用的浏览器');
+    return chromium.launch({ executablePath: system });
   }
 }
 
@@ -66,12 +71,12 @@ async function launchBrowser() {
     const pageErrors = [];
     page.on('pageerror', e => pageErrors.push(String(e)));
     await page.goto(FRONT + '/#chat', { waitUntil: 'networkidle' });
-    await page.waitForSelector('.composer input', { timeout: 15000 });
+    await page.waitForSelector('.composer textarea', { timeout: 15000 });
     await page.waitForTimeout(600);
 
     const t0 = Date.now();
-    await page.fill('.composer input', QUESTION);
-    await page.press('.composer input', 'Enter');
+    await page.fill('.composer textarea', QUESTION);
+    await page.press('.composer textarea', 'Enter');
 
     // 2) 50ms 采样最后一条 assistant 的思考/正文字数
     let growth = 0, tools = 0, samples = 0;
@@ -82,9 +87,9 @@ async function launchBrowser() {
         const last = msgs[msgs.length - 1];
         if (!last) return { content: 0, tools: 0, busy: true };
         return {
-          content: last.querySelector('.bubble:not(.waiting)')?.textContent?.length || 0,
-          tools: last.querySelectorAll('.tool-chip').length,
-          busy: !!document.querySelector('.send.stop'),
+          content: last.querySelector('.answer')?.textContent?.length || 0,
+          tools: last.querySelectorAll('.tool-entry').length,
+          busy: !!document.querySelector('.send-btn.stop'),
         };
       });
       samples++;

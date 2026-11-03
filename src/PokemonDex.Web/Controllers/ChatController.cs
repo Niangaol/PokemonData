@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PokemonDex.Core.Ai;
 using PokemonDex.Core.Data;
 using PokemonDex.Core.Models;
+using PokemonDex.Core.Reference;
 using PokemonDex.Web.Agents;
 
 namespace PokemonDex.Web.Controllers;
@@ -27,12 +28,12 @@ public class ChatController : ControllerBase
     private readonly ILogger<ChatController> _logger;
 
     public ChatController(IAssistantProvider assistant, PokemonDex.Core.Store.DerivedStore? derived = null,
-        ILogger<ChatController>? logger = null)
+        ILogger<ChatController>? logger = null, ReferenceCatalog? reference = null)
     {
         _assistant = assistant;
         _connectionString = PokedexPaths.GetConnectionString();
         _logger = logger ?? NullLogger<ChatController>.Instance;
-        var toolset = new PokemonToolset(_connectionString, derived);
+        var toolset = new PokemonToolset(_connectionString, derived, reference);
         _registry = new AgentToolRegistry(toolset);
         _runner = new AgentRunner(assistant, _registry, _logger);
     }

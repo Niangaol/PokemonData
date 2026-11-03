@@ -39,23 +39,14 @@ public static class ClabStore
 
     public static JsonElement? ReadFile(string fileName)
     {
-        var roots = new[]
+        var path = RuntimePaths.CacheFile("clab", fileName);
+        if (path == null) return null;
+        try
         {
-            Path.Combine(Directory.GetCurrentDirectory(), "..", ".."),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."),
-        };
-        foreach (var root in roots)
-        {
-            try
-            {
-                var path = Path.GetFullPath(Path.Combine(root, "tools", "cache", "clab", fileName));
-                if (!System.IO.File.Exists(path)) continue;
-                using var doc = JsonDocument.Parse(System.IO.File.ReadAllText(path));
-                return doc.RootElement.Clone();
-            }
-            catch { /* 试下一个根目录 */ }
+            using var doc = JsonDocument.Parse(System.IO.File.ReadAllText(path));
+            return doc.RootElement.Clone();
         }
-        return null;
+        catch { return null; }
     }
 
     /// <summary>按图鉴编号取 roster 条目（含 tier / usageRate / forms / sets）。</summary>
@@ -91,7 +82,7 @@ public static class ClabStore
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var path = Path.Combine(PokedexPaths.GetDataRoot(), "item_list.json");
+            var path = Path.Combine(RuntimePaths.DataRoot(), "item_list.json");
             if (!System.IO.File.Exists(path)) return dict;
             using var doc = JsonDocument.Parse(System.IO.File.ReadAllText(path));
             void Walk(JsonElement node)
@@ -134,14 +125,9 @@ public static class ClabStore
     private static Dictionary<string, string> LoadAbilities()
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        string? path = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PokemonDex", "data", "ability_list.json");
-        if (!System.IO.File.Exists(path))
-        {
-            try { path = Path.Combine(PokedexPaths.GetDataRoot(), "ability_list.json"); }
-            catch { return dict; }
-        }
+        string? path;
+        try { path = Path.Combine(RuntimePaths.DataRoot(), "ability_list.json"); }
+        catch { return dict; }
         if (!System.IO.File.Exists(path)) return dict;
         try
         {

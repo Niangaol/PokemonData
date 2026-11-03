@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using PokemonDex.Core.Data;
 using PokemonDex.Core.Models;
+using PokemonDex.Core.Reference;
 using PokemonDex.Web.Controllers;
 
 namespace PokemonDex.Web.Agents;
@@ -16,14 +17,17 @@ public class PokemonToolset
 {
     private readonly string _connectionString;
     private readonly PokemonDex.Core.Store.DerivedStore _derived;
+    private readonly ReferenceCatalog? _reference;
 
     /// <summary>属性相克表（typechart.json），进程内缓存。</summary>
     private static readonly Lazy<JsonElement> _chart = new(LoadChart);
 
-    public PokemonToolset(string connectionString, PokemonDex.Core.Store.DerivedStore? derived = null)
+    public PokemonToolset(string connectionString, PokemonDex.Core.Store.DerivedStore? derived = null,
+        ReferenceCatalog? reference = null)
     {
         _connectionString = connectionString;
         _derived = derived ?? new PokemonDex.Core.Store.DerivedStore(connectionString);
+        _reference = reference;
     }
 
     private SqliteConnection Open()
@@ -352,8 +356,28 @@ public class PokemonToolset
     internal string ToolSearchMove(JsonElement args)
     {
         var q = (S(args, "q") ?? "").Trim();
-        using var conn = Open();
 
+        if (_reference?.Moves.Available == true)
+        {
+            var page = _reference.Moves.Search(new MoveQuery { Q = q, PageSize = 6 });
+            bool NameHit(MoveReference m)
+                => m.NameZh.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || m.NameEn.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || m.NameJa.Contains(q, StringComparison.OrdinalIgnoreCase);
+            var items = page.Items.Where(NameHit).ToList();
+            if (items.Count == 0) items = page.Items.Take(6).ToList();
+            if (items.Count > 0)
+                return string.Join("\n", items.Select(m =>
+                {
+                    var effect = m.AdditionalEffect ?? m.ShortEffect ?? "";
+                    effect = effect.Replace("\n", " ");
+                    if (effect.Length > 90) effect = effect[..90] + "…";
+                    return $"No.{m.No} {m.NameZh}({m.NameEn}) [{m.Type}·{m.Category}] 威力:{m.PowerText} 命中:{m.AccuracyText} PP:{m.PpText}" +
+                           (effect == "" ? "" : " — " + effect);
+                }));
+        }
+
+        using var conn = Open();
         List<string> Query(string pattern)
         {
             using var cmd = conn.CreateCommand();
@@ -387,6 +411,13 @@ public class PokemonToolset
         var no = I(args, "no", 0);
         var name = S(args, "name");
         if (no <= 0 && name == null) return "需要 no（招式编号）或 name（招式名）";
+
+        if (_reference?.Moves.Available == true)
+        {
+            var move = no > 0 ? _reference.Moves.Get(no) : _reference.Moves.Resolve(name);
+            if (move != null) return FormatMove(move);
+        }
+
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = no > 0
@@ -415,21 +446,49 @@ public class PokemonToolset
         return sb.ToString();
     }
 
+    private static string FormatMove(MoveReference move)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"No.{move.No} {move.NameZh}({move.NameEn}/{move.NameJa}) [{move.Type}·{move.Category}]");
+        var pp = move.Pp > 0 ? move.Pp.ToString() : move.PpText;
+        sb.Append($" 威力:{move.PowerText} 命中:{move.AccuracyText} PP:{pp}");
+        if (move.PpMax != null) sb.Append($"/{move.PpMax}");
+        if (move.Generation != null) sb.Append($" 第{move.Generation}世代");
+        if (!string.IsNullOrWhiteSpace(move.Range)) sb.Append("\n范围: ").Append(move.Range);
+        var effect = move.AdditionalEffect ?? move.ShortEffect;
+        if (!string.IsNullOrWhiteSpace(effect)) sb.Append("\n效果: ").Append(effect);
+        if (!string.IsNullOrWhiteSpace(move.Details)) sb.Append("\n机制: ").Append(move.Details);
+        if (!string.IsNullOrWhiteSpace(move.MoveChanges)) sb.Append("\n版本变化: ").Append(move.MoveChanges);
+        if (move.EffectFlags.Count > 0) sb.Append("\n判定: ").Append(string.Join("、", move.EffectFlags));
+        if (move.Holders.Total > 0) sb.Append("\n可学习宝可梦: ").Append(move.Holders.Total).Append(" 条（按来源分组）");
+        return sb.ToString();
+    }
+
     // ---- 5. 特性 ----
     private static Lazy<List<(string Zh, string Ja, string En, string Desc)>>? _abilities;
 
     internal string ToolSearchAbility(JsonElement args)
     {
+        var query = (S(args, "q") ?? "").Trim();
+        if (_reference?.Abilities.Available == true)
+        {
+            var page = _reference.Abilities.Search(new AbilityQuery { Q = query, PageSize = 6 });
+            if (page.Total > 0)
+                return string.Join("\n", page.Items.Select(a =>
+                {
+                    var text = a.Introduction ?? a.Description ?? "";
+                    var effect = string.IsNullOrWhiteSpace(a.Effect) ? "" : " | 机制: " + a.Effect.Replace("\n", " ");
+                    if (text.Length > 80) text = text[..80] + "…";
+                    if (effect.Length > 120) effect = effect[..120] + "…";
+                    return $"{a.NameZh}({a.NameEn}): {text}{effect}";
+                }));
+        }
+
         if (_abilities == null)
         {
-            string? path = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PokemonDex", "data", "ability_list.json");
-            if (!System.IO.File.Exists(path))
-            {
-                try { path = Path.Combine(PokedexPaths.GetDataRoot(), "ability_list.json"); }
-                catch { path = null; }
-            }
+            string? path = null;
+            try { path = Path.Combine(RuntimePaths.DataRoot(), "ability_list.json"); }
+            catch { path = null; }
             if (path == null || !System.IO.File.Exists(path)) return "特性数据文件不存在";
             var list = new List<(string Zh, string Ja, string En, string Desc)>();
             var arr = JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement;
@@ -628,7 +687,7 @@ public class PokemonToolset
         if (no <= 0) return "未找到该宝可梦";
         var zh = NameOf(conn, no);
 
-        var meta = DataFile("tools", "cache", "clab", "meta.json");
+        var meta = DataFile("clab", "meta.json");
         if (meta != null)
         {
             try
@@ -641,7 +700,7 @@ public class PokemonToolset
                         foreach (var r in rows.EnumerateArray())
                         {
                             var en = r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                            if (!allowMega && en.Contains("Mega", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!allowMega && en.StartsWith("Mega ", StringComparison.OrdinalIgnoreCase)) continue;
                             var hit = LookupEn(conn, en);
                             if (hit == null || hit.Value.No != no) continue;
                             string G(string k)
@@ -716,38 +775,17 @@ public class PokemonToolset
 
     private static JsonElement LoadChart()
     {
-        foreach (var dir in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
-        {
-            var path = Path.Combine(dir, "typechart.json");
-            if (System.IO.File.Exists(path))
-                return JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement.Clone();
-        }
-        throw new FileNotFoundException("typechart.json 未找到");
+        var path = RuntimePaths.TypeChartPath();
+        if (path == null) throw new FileNotFoundException("typechart.json 未找到");
+        return JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement.Clone();
     }
 
     // ------------------------------------------------------------------
     // 10. 对战使用数据（双打口径）
     // ------------------------------------------------------------------
 
-    /// <summary>定位 tools/cache 下的抓取产物（与控制器/前端共用同一份文件）。</summary>
-    private static string? DataFile(params string[] parts)
-    {
-        var roots = new[]
-        {
-            Path.Combine(Directory.GetCurrentDirectory(), "..", ".."),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."),
-        };
-        foreach (var root in roots)
-        {
-            try
-            {
-                var path = Path.GetFullPath(Path.Combine(new[] { root }.Concat(parts).ToArray()));
-                if (System.IO.File.Exists(path)) return path;
-            }
-            catch { /* 试下一个根目录 */ }
-        }
-        return null;
-    }
+    /// <summary>定位缓存目录下的抓取产物（与控制器/前端共用同一份文件）。</summary>
+    private static string? DataFile(params string[] parts) => RuntimePaths.CacheFile(parts);
 
     private static string NameOf(SqliteConnection conn, int no)
     {
@@ -790,7 +828,7 @@ public class PokemonToolset
             }
         }
 
-        var home = DataFile("tools", "cache", "home", "usage_41_1.json");
+        var home = DataFile("home", "usage_41_1.json");
         if (home != null)
         {
             try
@@ -802,7 +840,7 @@ public class PokemonToolset
             catch { /* 落到下一个源 */ }
         }
 
-        var opgg = DataFile("tools", "cache", "home", "opgg_usage_by_no.json");
+        var opgg = DataFile("home", "opgg_usage_by_no.json");
         if (opgg != null)
         {
             try
@@ -887,9 +925,9 @@ public class PokemonToolset
     private (int No, string NameZh)? LookupEn(SqliteConnection conn, string nameEn)
     {
         if (string.IsNullOrWhiteSpace(nameEn)) return null;
+        var baseName = ChampionsController.BaseSpeciesEn(nameEn);
         var candidates = new List<string> { nameEn };
-        var dash = nameEn.IndexOf('-');
-        if (dash > 0) candidates.Add(nameEn[..dash]);
+        if (!string.Equals(baseName, nameEn, StringComparison.OrdinalIgnoreCase)) candidates.Add(baseName);
         foreach (var cand in candidates)
         {
             using var cmd = conn.CreateCommand();
@@ -900,7 +938,7 @@ public class PokemonToolset
         }
         using var like = conn.CreateCommand();
         like.CommandText = "SELECT national_no, name_zh FROM pokemon WHERE LOWER(name_en) LIKE @p ORDER BY national_no LIMIT 1";
-        like.Parameters.AddWithValue("@p", candidates[^1].ToLowerInvariant() + "%");
+        like.Parameters.AddWithValue("@p", baseName.ToLowerInvariant() + "%");
         using var lr = like.ExecuteReader();
         return lr.Read() ? (lr.GetInt32(0), lr.GetString(1)) : null;
     }
@@ -911,7 +949,7 @@ public class PokemonToolset
         var top = Math.Clamp(I(args, "top", 15), 1, 50);
         var sb = new StringBuilder();
 
-        var meta = DataFile("tools", "cache", "clab", "meta.json");
+        var meta = DataFile("clab", "meta.json");
         if (meta != null)
         {
             try
@@ -929,7 +967,8 @@ public class PokemonToolset
                         var hit = LookupEn(conn, en);
                         var usage = x.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() : (double?)null;
                         var wr = x.TryGetProperty("winRate", out var w) && w.ValueKind == JsonValueKind.Number ? w.GetDouble() : (double?)null;
-                        sb.AppendLine("  " + rank + ". " + (hit?.NameZh ?? en) + (hit == null ? "(" + en + ")" : "")
+                        var displayZh = hit == null ? en : ChampionsController.FormNameZh(en, hit.Value.NameZh);
+                        sb.AppendLine("  " + rank + ". " + displayZh + (hit == null ? "(" + en + ")" : "")
                             + (usage == null ? "" : " 使用率 " + usage + "%") + (wr == null ? "" : " 胜率 " + wr + "%"));
                     }
                     return sb.ToString().TrimEnd();
@@ -938,7 +977,7 @@ public class PokemonToolset
             catch { /* 回落 */ }
         }
 
-        var opgg = DataFile("tools", "cache", "home", "opgg_double.json");
+        var opgg = DataFile("home", "opgg_double.json");
         if (opgg != null)
         {
             try

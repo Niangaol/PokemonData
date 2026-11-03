@@ -1,7 +1,7 @@
 {
   "name": "pokemondata",
   "version": "1.0.0",
-  "description": "PokemonDex 是一款基于 **.NET 8 + WPF + SQLite** 的 Windows 原生桌面宝可梦图鉴应用。 数据源为 GitHub 开源数据集 [42arch/pokemon-dataset-zh](https://github.com/42arch/pokemon-dataset-zh)（MIT 协议）， 覆盖 1025 只宝可梦的中/日/英名、属性、种族值、形态、进化链、世代图鉴描述、可学招式、官方图等完整资料。",
+  "description": "PokemonDex · 冠军分析台：Vue 3 + ASP.NET Core 8 + SQLite 的本地自托管宝可梦冠军环境分析工具，含图鉴、伤害/打击面计算、速度线、双打排行榜与 AI Agent。",
   "main": "index.js",
   "directories": {
     "doc": "docs"

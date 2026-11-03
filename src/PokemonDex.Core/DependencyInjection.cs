@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using PokemonDex.Core.Ai;
 using PokemonDex.Core.Data;
+using PokemonDex.Core.Reference;
 using PokemonDex.Core.Store;
 using PokemonDex.Core.Sync;
 
@@ -28,6 +29,7 @@ public static class DependencyInjection
         services.AddSingleton(new AppDbContext(conn));
         services.AddSingleton(new DataImporter(data, conn));
         services.AddSingleton(new PokedexRepository(conn));
+        services.AddSingleton(new ReferenceCatalog(data, conn));
 
         var userStore = new SqliteUserStore(conn);
         services.AddSingleton(userStore);

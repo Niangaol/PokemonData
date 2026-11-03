@@ -24,24 +24,7 @@ public class ChampionsController : ControllerBase
     }
 
     /// <summary>定位 tools/cache/clab 目录（与 PokemonController 读 champions.json 的方式一致）。</summary>
-    internal static string? ClabDir()
-    {
-        var roots = new[]
-        {
-            Path.Combine(Directory.GetCurrentDirectory(), "..", ".."),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."),
-        };
-        foreach (var root in roots)
-        {
-            try
-            {
-                var dir = Path.GetFullPath(Path.Combine(root, "tools", "cache", "clab"));
-                if (Directory.Exists(dir)) return dir;
-            }
-            catch { /* 试下一个 */ }
-        }
-        return null;
-    }
+    internal static string? ClabDir() => RuntimePaths.CacheDir("clab");
 
     internal static JsonElement? ReadJson(string fileName)
     {
@@ -72,6 +55,19 @@ public class ChampionsController : ControllerBase
             ? l
             : default;
 
+        // rankingsExtra 提供首发率、上场率、前八率与平均名次；旧缓存可能没有这一段。
+        var extraByName = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (meta.Value.TryGetProperty("rankingsExtra", out var extra) &&
+            extra.TryGetProperty("ladder", out var extraLadder) &&
+            extraLadder.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var ex in extraLadder.EnumerateArray())
+            {
+                var key = ex.TryGetProperty("name", out var en) ? en.GetString() ?? "" : "";
+                if (!string.IsNullOrEmpty(key)) extraByName[key] = ex;
+            }
+        }
+
         var items = new List<object>();
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
@@ -82,17 +78,29 @@ public class ChampionsController : ControllerBase
             var usage = row.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() : (double?)null;
             var wr = row.TryGetProperty("winRate", out var w) && w.ValueKind == JsonValueKind.Number ? w.GetDouble() : (double?)null;
 
+            double? Extra(string k) =>
+                extraByName.TryGetValue(nameEn, out var ex) &&
+                ex.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number
+                    ? v.GetDouble()
+                    : null;
+
             var hit = Lookup(conn, nameEn);
+            var roster = RosterHit(nameEn);
+            var no = hit?.No ?? roster?.No ?? 0;
             items.Add(new
             {
                 rank,
-                no = hit?.No ?? 0,
-                nameZh = hit?.NameZh ?? nameEn,
+                no,
+                nameZh = FormNameZh(nameEn, hit?.NameZh ?? ""),
                 nameEn,
-                types = hit?.Types ?? "",
-                image = hit != null ? "/img/dex/" + hit.Value.No + ".png" : "",
+                types = roster?.Types ?? hit?.Types ?? "",
+                image = no > 0 ? "/img/dex/" + no + ".png" : "",
                 usage,
                 winRate = wr,
+                bringRate = Extra("bringRate"),
+                leadRate = Extra("leadRate"),
+                topCutRate = Extra("topCutRate"),
+                avgPlacement = Extra("avgPlacement"),
             });
         }
 
@@ -113,6 +121,116 @@ public class ChampionsController : ControllerBase
         ["DARK"] = "恶", ["STEEL"] = "钢", ["FAIRY"] = "妖精",
     };
 
+    private static readonly string[] FormPrefixes =
+    {
+        "Mega", "Primal", "Alolan", "Galarian", "Hisuian", "Paldean", "Eternal",
+        "Heat", "Frost", "Wash", "Fan", "Mow", "Origin", "Therian", "Incarnate",
+        "Crowned", "Eternamax", "Ultra", "Dusk", "Dawn", "Black", "White"
+    };
+
+    private static readonly string[] FormSuffixes =
+    {
+        "-Male", "-Female", "-M", "-F", "-Rapid-Strike", "-Single-Strike",
+        "-Low-Key", "-High-Key", "-Dusk-Mane", "-Dawn-Wings", "-Crowned", "-Eternamax",
+        "-Midday", "-Midnight", "-Dusk", "-Green", "-Blue", "-Yellow", "-White"
+    };
+
+    /// <summary>把 championslab 的英文形态名还原成基础物种英文名，用于匹配本地图鉴。</summary>
+    internal static string BaseSpeciesEn(string nameEn)
+    {
+        var value = (nameEn ?? "").Trim();
+        var paren = value.IndexOf('(');
+        if (paren > 0) value = value[..paren].Trim();
+        foreach (var prefix in FormPrefixes)
+        {
+            if (!value.StartsWith(prefix + " ", StringComparison.OrdinalIgnoreCase)) continue;
+            value = value[(prefix.Length + 1)..].Trim();
+            break;
+        }
+        if (value.Length > 2 && value[^2] == ' ' && value[^1] is 'X' or 'Y' or 'Z' or 'Ｘ' or 'Ｙ' or 'Ｚ')
+            value = value[..^2].Trim();
+        foreach (var suffix in FormSuffixes)
+        {
+            if (!value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+            value = value[..^suffix.Length].Trim();
+            break;
+        }
+        return value;
+    }
+
+    /// <summary>把英文形态名显示成中文：超级、地区形态、洛托姆家电、帕底亚肯泰罗等。</summary>
+    internal static string FormNameZh(string nameEn, string baseZh)
+    {
+        if (string.IsNullOrWhiteSpace(baseZh)) return nameEn;
+        var value = (nameEn ?? "").Trim();
+        if (value.StartsWith("Mega ", StringComparison.OrdinalIgnoreCase))
+        {
+            var suffix = value.Length > 2 && value[^2] == ' ' && value[^1] is 'X' or 'Y' or 'Z'
+                ? value[^1] switch { 'X' => "Ｘ", 'Y' => "Ｙ", _ => "Ｚ" }
+                : "";
+            return "超级" + baseZh + suffix;
+        }
+        if (value.StartsWith("Primal ", StringComparison.OrdinalIgnoreCase)) return "原始回归" + baseZh;
+        if (value.StartsWith("Alolan ", StringComparison.OrdinalIgnoreCase)) return "阿罗拉" + baseZh;
+        if (value.StartsWith("Galarian ", StringComparison.OrdinalIgnoreCase)) return "伽勒尔" + baseZh;
+        if (value.StartsWith("Hisuian ", StringComparison.OrdinalIgnoreCase)) return "洗翠" + baseZh;
+        if (value.StartsWith("Paldean ", StringComparison.OrdinalIgnoreCase))
+        {
+            if (value.Contains("(Blaze)", StringComparison.OrdinalIgnoreCase)) return baseZh + "（帕底亚·火炽种）";
+            if (value.Contains("(Aqua)", StringComparison.OrdinalIgnoreCase)) return baseZh + "（帕底亚·水澜种）";
+            return baseZh + "（帕底亚·斗战种）";
+        }
+        if (value.StartsWith("Eternal ", StringComparison.OrdinalIgnoreCase)) return baseZh + "（永恒之花）";
+        if (value.StartsWith("Heat ", StringComparison.OrdinalIgnoreCase)) return "加热" + baseZh;
+        if (value.StartsWith("Frost ", StringComparison.OrdinalIgnoreCase)) return "结冰" + baseZh;
+        if (value.StartsWith("Wash ", StringComparison.OrdinalIgnoreCase)) return "清洗" + baseZh;
+        if (value.StartsWith("Fan ", StringComparison.OrdinalIgnoreCase)) return "旋转" + baseZh;
+        if (value.StartsWith("Mow ", StringComparison.OrdinalIgnoreCase)) return "切割" + baseZh;
+        if (value.EndsWith("-Midday", StringComparison.OrdinalIgnoreCase)) return baseZh + "（白昼）";
+        if (value.EndsWith("-Midnight", StringComparison.OrdinalIgnoreCase)) return baseZh + "（黑夜）";
+        if (value.EndsWith("-Dusk", StringComparison.OrdinalIgnoreCase)) return baseZh + "（黄昏）";
+        if (value.EndsWith("-Green", StringComparison.OrdinalIgnoreCase)) return baseZh + "（绿羽毛）";
+        if (value.EndsWith("-Blue", StringComparison.OrdinalIgnoreCase)) return baseZh + "（蓝羽毛）";
+        if (value.EndsWith("-Yellow", StringComparison.OrdinalIgnoreCase)) return baseZh + "（黄羽毛）";
+        if (value.EndsWith("-White", StringComparison.OrdinalIgnoreCase)) return baseZh + "（白羽毛）";
+        if (value.EndsWith("-M", StringComparison.OrdinalIgnoreCase) ||
+            value.EndsWith("-Male", StringComparison.OrdinalIgnoreCase)) return baseZh + "（雄性）";
+        if (value.EndsWith("-F", StringComparison.OrdinalIgnoreCase) ||
+            value.EndsWith("-Female", StringComparison.OrdinalIgnoreCase)) return baseZh + "（雌性）";
+        return baseZh;
+    }
+
+    internal static bool IsMegaName(string nameEn)
+        => (nameEn ?? "").TrimStart().StartsWith("Mega ", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly Lazy<Dictionary<string, (int No, string Types)>> RosterIndex = new(LoadRosterIndex);
+
+    private static Dictionary<string, (int No, string Types)> LoadRosterIndex()
+    {
+        var result = new Dictionary<string, (int No, string Types)>(StringComparer.OrdinalIgnoreCase);
+        var root = ReadJson("pokedex.json");
+        if (root is null || !root.Value.TryGetProperty("roster", out var roster) ||
+            roster.ValueKind != JsonValueKind.Array) return result;
+        foreach (var entry in roster.EnumerateArray())
+        {
+            var name = entry.TryGetProperty("nameEn", out var n) ? n.GetString() ?? "" : "";
+            var no = entry.TryGetProperty("no", out var nn) && nn.TryGetInt32(out var value) ? value : 0;
+            if (string.IsNullOrWhiteSpace(name) || no <= 0) continue;
+            var types = new List<string>();
+            if (entry.TryGetProperty("types", out var ts) && ts.ValueKind == JsonValueKind.Array)
+                foreach (var t in ts.EnumerateArray())
+                {
+                    var en = t.GetString() ?? "";
+                    types.Add(EnTypeZh.TryGetValue(en, out var zh) ? zh : en);
+                }
+            result[name] = (no, string.Join(",", types));
+        }
+        return result;
+    }
+
+    private static (int No, string Types)? RosterHit(string nameEn)
+        => RosterIndex.Value.TryGetValue(nameEn, out var hit) ? hit : null;
+
     /// <summary>
     /// championslab 官方速度线（346 条，50 级 / IV31）：+性格满SP / 满SP / 无SP / -性格无SP / 围巾。
     /// 中文名、属性、立绘由本地图鉴库补齐；Mega 形态作为独立行返回（isMega=true）。
@@ -128,12 +246,19 @@ public class ChampionsController : ControllerBase
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
         var items = new List<object>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var r in rows.EnumerateArray())
         {
             var nameEn = r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
             string G(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
             double? Num(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+            var rowKey = string.Join("|", nameEn, G("tier"), Num("base"), Num("plusNature"), Num("neutral"),
+                Num("uninvested"), Num("minusNature"), G("scarfPlus"), G("scarf"));
+            if (!seen.Add(rowKey)) continue;
+
             var hit = LookupEn(conn, nameEn);
+            var roster = RosterHit(nameEn);
+            var no = hit?.No ?? roster?.No ?? 0;
             var types = new List<string>();
             if (r.TryGetProperty("types", out var tarr) && tarr.ValueKind == JsonValueKind.Array)
                 foreach (var t in tarr.EnumerateArray())
@@ -141,13 +266,15 @@ public class ChampionsController : ControllerBase
                     var en = t.GetString() ?? "";
                     types.Add(EnTypeZh.TryGetValue(en, out var zh) ? zh : en);
                 }
+            if (types.Count == 0 && roster != null)
+                types.AddRange(roster.Value.Types.Split(',', StringSplitOptions.RemoveEmptyEntries));
             items.Add(new
             {
-                no = hit?.No ?? 0,
-                nameZh = hit?.NameZh ?? nameEn,
+                no,
+                nameZh = FormNameZh(nameEn, hit?.NameZh ?? ""),
                 nameEn,
                 types,
-                image = hit != null ? "/img/dex/" + hit.Value.No + ".png" : "",
+                image = no > 0 ? "/img/dex/" + no + ".png" : "",
                 tier = G("tier"),
                 baseSp = Num("base"),
                 plusNature = Num("plusNature"),
@@ -156,10 +283,17 @@ public class ChampionsController : ControllerBase
                 minusNature = Num("minusNature"),
                 scarfPlus = G("scarfPlus"),
                 scarf = G("scarf"),
-                isMega = nameEn.Contains("Mega", StringComparison.OrdinalIgnoreCase),
+                isMega = IsMegaName(nameEn),
             });
         }
-        return Ok(new { source = "championslab", items });
+        return Ok(new
+        {
+            source = "championslab",
+            updatedAt = meta.Value.TryGetProperty("updatedAt", out var up) ? up.GetString() : null,
+            season = meta.Value.TryGetProperty("season", out var sn) ? sn.GetString() : null,
+            note = st.TryGetProperty("note", out var nt) ? nt.GetString() : null,
+            items,
+        });
     }
 
     /// <summary>
@@ -189,7 +323,7 @@ public class ChampionsController : ControllerBase
             items.Add(new
             {
                 grade = p.TryGetProperty("grade", out var g) ? g.GetString() : null,
-                pair = new[] { a?.NameZh ?? pair[0], b?.NameZh ?? pair[1] },
+                pair = new[] { FormNameZh(pair[0], a?.NameZh ?? ""), FormNameZh(pair[1], b?.NameZh ?? "") },
                 pairNos = new[] { a?.No ?? 0, b?.No ?? 0 },
                 winRate = p.TryGetProperty("winRate", out var w) && w.ValueKind == JsonValueKind.Number ? w.GetDouble() : (double?)null,
                 usage = p.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetDouble() : (double?)null,
@@ -295,9 +429,9 @@ public class ChampionsController : ControllerBase
     private (int No, string NameZh)? LookupEn(SqliteConnection conn, string nameEn)
     {
         if (string.IsNullOrWhiteSpace(nameEn)) return null;
+        var baseName = BaseSpeciesEn(nameEn);
         var candidates = new List<string> { nameEn };
-        var dash = nameEn.IndexOf('-');
-        if (dash > 0) candidates.Add(nameEn[..dash]);
+        if (!string.Equals(baseName, nameEn, StringComparison.OrdinalIgnoreCase)) candidates.Add(baseName);
         foreach (var cand in candidates)
         {
             using var cmd = conn.CreateCommand();
@@ -308,7 +442,7 @@ public class ChampionsController : ControllerBase
         }
         using var like = conn.CreateCommand();
         like.CommandText = "SELECT national_no, name_zh FROM pokemon WHERE LOWER(name_en) LIKE @p ORDER BY national_no LIMIT 1";
-        like.Parameters.AddWithValue("@p", candidates[^1].ToLowerInvariant() + "%");
+        like.Parameters.AddWithValue("@p", baseName.ToLowerInvariant() + "%");
         using var lr = like.ExecuteReader();
         return lr.Read() ? (lr.GetInt32(0), lr.GetString(1)) : null;
     }
@@ -316,9 +450,9 @@ public class ChampionsController : ControllerBase
     private (int No, string NameZh, string Types)? Lookup(SqliteConnection conn, string nameEn)
     {
         if (string.IsNullOrWhiteSpace(nameEn)) return null;
+        var baseName = BaseSpeciesEn(nameEn);
         var candidates = new List<string> { nameEn };
-        var dash = nameEn.IndexOf('-');
-        if (dash > 0) candidates.Add(nameEn[..dash]);
+        if (!string.Equals(baseName, nameEn, StringComparison.OrdinalIgnoreCase)) candidates.Add(baseName);
 
         foreach (var cand in candidates)
         {
@@ -331,7 +465,7 @@ public class ChampionsController : ControllerBase
 
         using var like = conn.CreateCommand();
         like.CommandText = "SELECT national_no, name_zh, types FROM pokemon WHERE LOWER(name_en) LIKE @p ORDER BY national_no LIMIT 1";
-        like.Parameters.AddWithValue("@p", candidates[^1].ToLowerInvariant() + "%");
+        like.Parameters.AddWithValue("@p", baseName.ToLowerInvariant() + "%");
         using var lr = like.ExecuteReader();
         return lr.Read() ? (lr.GetInt32(0), lr.GetString(1), lr.GetString(2)) : null;
     }

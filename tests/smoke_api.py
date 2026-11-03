@@ -87,6 +87,17 @@ def post_json(path, payload=None):
         return r.status, json.loads(body) if body.strip() else {}
 
 
+def post_status(path, payload=None):
+    data = json.dumps(payload or {}).encode("utf-8")
+    req = urllib.request.Request(BASE + path, data=data,
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
 def create_fixture(root):
     os.makedirs(os.path.join(root, "pokemon"), exist_ok=True)
     os.makedirs(os.path.join(root, "pokedex"), exist_ok=True)
@@ -219,8 +230,8 @@ def run_checks():
 
     # 11 伤害计算（与 Web.Tests 同一基线）
     st, body = post_json("/api/battle/damage", {"attackerNo": 4, "defenderNo": 25, "moveNo": 33})
-    check("POST /api/battle/damage 基线 [20..24]",
-          st == 200 and body.get("minDamage") == 20 and body.get("maxDamage") == 24,
+    check("POST /api/battle/damage 基线 [19..23]",
+          st == 200 and body.get("minDamage") == 19 and body.get("maxDamage") == 23,
           f"body={body}")
 
     # 12 速度线
@@ -231,6 +242,32 @@ def run_checks():
     # 13 打击面 roster
     st, body = get_json("/api/battle/roster")
     check("GET /api/battle/roster ≥9 项", st == 200 and len(body.get("items", [])) >= 9)
+
+    # 14 资料目录（夹具无 moves/abilities 详情目录，应降级而不是 500）
+    st, body = get_json("/api/reference/moves?pageSize=5")
+    check("资料库招式列表可用", st == 200 and body.get("total") == 11 and body.get("available") is True,
+          f"total={body.get('total')}")
+    st, body = get_json("/api/reference/moves/85")
+    check("招式详情缺失时降级", st == 200 and body.get("nameZh") == "十万伏特"
+          and body.get("hasDetail") is False and body.get("note"))
+    st, body = get_json("/api/reference/abilities")
+    check("资料库特性列表可用", st == 200 and body.get("total") == 1)
+    st, body = get_json("/api/reference/items")
+    check("资料库道具列表可用", st == 200 and body.get("total") == 1
+          and body["items"][0].get("nameZh") == "伤药")
+
+    # 15 共享规则参数校验
+    check("等级越界返回 400",
+          post_status("/api/battle/damage", {"attackerNo": 4, "defenderNo": 25, "moveNo": 33, "level": 101}) == 400)
+    check("SP 超预算返回 400",
+          post_status("/api/battle/damage", {"attackerNo": 4, "defenderNo": 25, "moveNo": 33,
+                                            "atkSp": {"atk": 32, "spa": 32, "spe": 32}}) == 400)
+
+    # 16 打击面走共享引擎
+    st, body = post_json("/api/battle/coverage",
+                         {"attackerNo": 25, "moveNos": [85], "level": 50, "atkPreset": "none"})
+    check("打击面返回目标与引擎版本", st == 200 and len(body.get("targets", [])) >= 8
+          and body.get("engineVersion") == "3")
 
 
 def main():

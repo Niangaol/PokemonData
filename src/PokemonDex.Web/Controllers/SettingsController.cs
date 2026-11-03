@@ -2,6 +2,7 @@ using PokemonDex.Core.Ai;
 using Microsoft.AspNetCore.Mvc;
 using PokemonDex.Core.Data;
 using PokemonDex.Core.Models;
+using PokemonDex.Core.Reference;
 using PokemonDex.Core.Store;
 using PokemonDex.Core.Sync;
 
@@ -17,6 +18,7 @@ public class SettingsController : ControllerBase
     private readonly IAppSettings _settings;
     private readonly IAssistantProvider _assistant;
     private readonly DerivedStore _derived;
+    private readonly ReferenceCatalog _reference;
 
     public SettingsController(
         PokedexRepository repo,
@@ -24,7 +26,8 @@ public class SettingsController : ControllerBase
         IUpdateService updateService,
         IAppSettings settings,
         IAssistantProvider assistant,
-        DerivedStore derived)
+        DerivedStore derived,
+        ReferenceCatalog reference)
     {
         _repo = repo;
         _importer = importer;
@@ -32,6 +35,7 @@ public class SettingsController : ControllerBase
         _settings = settings;
         _assistant = assistant;
         _derived = derived;
+        _reference = reference;
     }
 
     [HttpGet("status")]
@@ -88,6 +92,8 @@ public class SettingsController : ControllerBase
         try
         {
             var imported = await _importer.ImportAsync();
+            _reference.Invalidate();
+            _derived.ClearCoverage();
             return Ok(new { success = true, imported });
         }
         catch (Exception ex)
@@ -156,6 +162,7 @@ public class SettingsController : ControllerBase
         try
         {
             var imported = await _importer.ImportAsync();
+            if (imported) _reference.Invalidate();
             stages.Add(new { stage = "import", ok = true, message = imported ? "数据导入完成" : "数据无变化，跳过导入" });
         }
         catch (Exception ex)
@@ -196,15 +203,7 @@ public class SettingsController : ControllerBase
         }
     }
 
-    private static string? ResolveTypeChartPath()
-    {
-        foreach (var dir in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
-        {
-            var p = Path.Combine(dir, "typechart.json");
-            if (System.IO.File.Exists(p)) return p;
-        }
-        return null;
-    }
+    private static string? ResolveTypeChartPath() => RuntimePaths.TypeChartPath();
 
     public class UpdateAllRequest
     {

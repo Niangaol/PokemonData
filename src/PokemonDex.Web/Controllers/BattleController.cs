@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
+using PokemonDex.Core.Reference;
+using PokemonDex.Web.Combat;
 
 namespace PokemonDex.Web.Controllers;
 
@@ -8,20 +10,15 @@ namespace PokemonDex.Web.Controllers;
 [Route("api/battle")]
 public class BattleController : ControllerBase
 {
-    private static readonly Lazy<JsonElement> Chart = new(LoadChart);
     private readonly string _connStr;
-    public BattleController() { _connStr = PokedexConn.String; }
+    private readonly CombatDataService _combat;
+    private readonly ReferenceCatalog _reference;
 
-    private static JsonElement LoadChart()
+    public BattleController(CombatDataService combat, ReferenceCatalog reference)
     {
-        // 兼容 dotnet run（CWD=项目目录）与发布/测试进程（CWD≠程序目录）
-        foreach (var dir in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
-        {
-            var path = Path.Combine(dir, "typechart.json");
-            if (System.IO.File.Exists(path))
-                return JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement.Clone();
-        }
-        throw new FileNotFoundException("typechart.json 未找到（CWD 与程序目录均不存在）");
+        _connStr = PokedexConn.String;
+        _combat = combat;
+        _reference = reference;
     }
 
     // ---------- 名称搜索 ----------
@@ -75,6 +72,10 @@ public class BattleController : ControllerBase
         public int AttackerNo { get; set; }
         public int DefenderNo { get; set; }
         public int MoveNo { get; set; }
+        public int AttackerForm { get; set; }
+        public int DefenderForm { get; set; }
+        public string? AttackerFormKey { get; set; }
+        public string? DefenderFormKey { get; set; }
         public int Level { get; set; } = 50;
         public int DefenderLevel { get; set; } = 50;
         public bool Crit { get; set; }
@@ -83,13 +84,16 @@ public class BattleController : ControllerBase
         public int DefBoost { get; set; }
         public int SpaBoost { get; set; }
         public int SpdBoost { get; set; }
-        public string? Weather { get; set; }      // sun/rain/sand/hail/fog/""
-        public string? Terrain { get; set; }      // electric/grassy/psychic/misty
-        public string? Item { get; set; }         // choice-band/choice-specs/life-orb/expert-belt/muscle-band/wise-glasses
-        public string? Ability { get; set; }      // blaze/overgrow/torrent/swarm/adaptability/guts/solar-power
-        public string? Nature { get; set; }       // adamant/modest/jolly/timid/naive/hasty/...
-        // 自定义 Stat Points（可选）：hp/atk/def/spa/spd/spe → 0..32，未指定的项按 0 计。
-        // Champions 规则：SP 总预算 66、单项上限 32，1 点 SP 等效 2 点主系列 EV/4 槽位贡献。
+        public string? Weather { get; set; }
+        public string? Terrain { get; set; }
+        public string? Item { get; set; }
+        public string? Ability { get; set; }
+        public string? Nature { get; set; }
+        public string? DefenderItem { get; set; }
+        public string? DefenderAbility { get; set; }
+        public string? DefenderNature { get; set; }
+        public int AttackerHpPercent { get; set; } = 100;
+        public int DefenderHpPercent { get; set; } = 100;
         public Dictionary<string, int>? AtkSp { get; set; }
         public Dictionary<string, int>? DefSp { get; set; }
     }
@@ -97,19 +101,45 @@ public class BattleController : ControllerBase
     [HttpPost("damage")]
     public IActionResult Damage([FromBody] DamageRequest req)
     {
-        using var conn = PokedexConn.Open();
-        var res = DamageCore(conn, req);
-        if (res == null) return NotFound(new { message = "宝可梦或招式不存在" });
-        return Ok(res);
+        var validation = ValidateDamage(req);
+        if (validation != null) return BadRequest(new { message = validation });
+        var attacker = _combat.Build(
+            req.AttackerNo, req.AttackerForm, req.AttackerFormKey, req.Level, req.AtkSp,
+            req.Nature, req.Ability, req.Item, req.AtkBoost, req.SpaBoost, req.DefBoost, req.SpdBoost,
+            req.AttackerBurned, req.AttackerHpPercent);
+        var defender = _combat.Build(
+            req.DefenderNo, req.DefenderForm, req.DefenderFormKey, req.DefenderLevel, req.DefSp,
+            req.DefenderNature, req.DefenderAbility, req.DefenderItem, 0, 0, req.DefBoost, req.SpdBoost, false, req.DefenderHpPercent);
+        var move = _combat.Move(req.MoveNo);
+        if (attacker == null || defender == null) return NotFound(new { message = "宝可梦不存在" });
+        if (move == null) return NotFound(new { message = "招式不存在" });
+        var result = DamageEngine.Calculate(attacker, defender, move, new BattleContext
+        {
+            Weather = req.Weather,
+            Terrain = req.Terrain,
+            Crit = req.Crit
+        });
+        return Ok(result);
+    }
+
+    private static string? ValidateDamage(DamageRequest req)
+    {
+        if (req.Level is < 1 or > 100 || req.DefenderLevel is < 1 or > 100)
+            return "等级必须在 1–100 之间。";
+        if (CombatDataService.NormalizeSp(req.AtkSp).Values.Sum() > StatMath.SpBudget)
+            return $"攻击方 SP 超过 {StatMath.SpBudget} 点预算。";
+        if (CombatDataService.NormalizeSp(req.DefSp).Values.Sum() > StatMath.SpBudget)
+            return $"防守方 SP 超过 {StatMath.SpBudget} 点预算。";
+        return null;
     }
 
     public static object? DamageCore(SqliteConnection conn, DamageRequest req)
     {
         var move = LoadMove(conn, req.MoveNo);
         if (move == null) return null;
-        var A = LoadPoke(conn, req.AttackerNo);
-        var Df = LoadPoke(conn, req.DefenderNo);
-        return DamageCore(req, move.Value, A, Df);
+        var attacker = LoadPoke(conn, req.AttackerNo);
+        var defender = LoadPoke(conn, req.DefenderNo);
+        return DamageCore(req, move.Value, attacker, defender);
     }
 
     internal readonly record struct MoveRow(string Name, string TypeZh, string Category, int Power, int Accuracy);
@@ -127,168 +157,66 @@ public class BattleController : ControllerBase
         return new MoveRow(mr.GetString(0), mr.GetString(1), mr.GetString(2), power, accuracy);
     }
 
-    /// <summary>预载攻防双方与招式后的纯计算版本：打击面对上千目标循环时避免每招每目标重复查库。</summary>
-    internal static object? DamageCore(DamageRequest req, in MoveRow move, in PokeRow A, in PokeRow Df)
+    /// <summary>预载攻防双方与招式后的纯计算版本：供 AI 工具与单测复用共享引擎。</summary>
+    internal static object? DamageCore(DamageRequest req, in MoveRow move, in PokeRow attackerRow, in PokeRow defenderRow)
     {
-        if (move.Power <= 0) return null; // 变化招式不参与伤害列表
-        var chart = Chart.Value;
-        if (A.Name == "?" || Df.Name == "?") return null;
-        var moveName = move.Name; var moveTypeZh = move.TypeZh; var category = move.Category;
-        var power = move.Power;
-        var accuracy = move.Accuracy;
-        var atkTypeEn = ToEn(chart, moveTypeZh) ?? moveTypeZh;
-        var defTypesEn = Df.Types.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(t => ToEn(chart, t.Trim()) ?? t.Trim());
-        var eff = Effectiveness(chart, atkTypeEn, defTypesEn);
-        var stab = A.Types.Contains(moveTypeZh) ? 1.5 : 1.0;
-
-        // 能力值：Champions 规则 —— IV 固定 31，SP 计入公式的槽位 = SP×2。
-        // 验证依据：championslab 速度线（346 条）在「最大投入」列与该公式逐只吻合。
-        double Att = category == "物理"
-            ? Math.Floor((2.0 * A.Atk + 31 + SpQ(req.AtkSp, "atk")) * req.Level / 100) + 5
-            : Math.Floor((2.0 * A.Spa + 31 + SpQ(req.AtkSp, "spa")) * req.Level / 100) + 5;
-        double Dfd = category == "物理"
-            ? Math.Floor((2.0 * Df.Def + 31 + SpQ(req.DefSp, "def")) * req.DefenderLevel / 100) + 5
-            : Math.Floor((2.0 * Df.Spd + 31 + SpQ(req.DefSp, "spd")) * req.DefenderLevel / 100) + 5;
-        double dhp = Math.Floor((2.0 * Df.Hp + 31 + SpQ(req.DefSp, "hp")) * req.DefenderLevel / 100) + req.DefenderLevel + 10;
-
-        // 能力等级
-        int atkBoost = category == "物理" ? req.AtkBoost : req.SpaBoost;
-        int defBoost = category == "物理" ? req.DefBoost : req.SpdBoost;
-        Att *= Boost(atkBoost); Dfd *= Boost(-defBoost);
-
-        // 性格
-        Att *= NatureBoost(req.Nature, category == "物理" ? "attack" : "spa");
-
-        // 道具
-        Att *= ItemBoost(req.Item, category == "物理" ? "attack" : "spa", ref critFlag);
-
-        // 灼伤
-        if (req.AttackerBurned && category == "物理") Att *= 0.5;
-
-        // 特性
-        double abilityMult = AbilityBoost(req.Ability, moveTypeZh, req.Weather, category);
-
-        // 天气
-        double weatherMult = WeatherBoost(req.Weather, moveTypeZh);
-        double terrainMult = TerrainBoost(req.Terrain, moveTypeZh);
-
-        // 修正乘完
-        double mod = stab * eff * weatherMult * terrainMult * abilityMult * (req.Crit ? 1.5 : 1.0);
-        int base2 = (int)(2.0 * req.Level / 5) + 2;
-        var damages = new List<int>();
-        for (var rand = 85; rand <= 100; rand++)
+        if (move.Category == "变化") return null;
+        if (attackerRow.Name == "?" || defenderRow.Name == "?") return null;
+        var attacker = FromRow(attackerRow, req.AttackerNo, req.Level, req.AtkSp, req.Nature, req.Ability, req.Item,
+            req.AtkBoost, req.SpaBoost, req.AttackerBurned, req.AttackerHpPercent);
+        var defender = FromRow(defenderRow, req.DefenderNo, req.DefenderLevel, req.DefSp, req.DefenderNature,
+            req.DefenderAbility, req.DefenderItem, 0, 0, false, req.DefenderHpPercent);
+        defender.DefBoost = req.DefBoost;
+        defender.SpdBoost = req.SpdBoost;
+        var category = move.Category switch
         {
-            double dmg = Math.Floor(Math.Floor(base2 * power * Att / Dfd) / 50.0) + 2;
-            dmg = Math.Floor(dmg * mod * rand / 100.0);
-            if (eff > 0 && dmg < 1) dmg = 1;
-            damages.Add((int)dmg);
-        }
-
-        // 多段连续攻击：按期望次数放大（2~5次平均3.17；亿万冲击10次）
-        double multiHits = MultiHitHits(moveName);
-        if (multiHits > 1)
-        {
-            for (var i = 0; i < damages.Count; i++) damages[i] = (int)(damages[i] * multiHits);
-        }
-        var mods = new List<string>();
-        if (multiHits > 1) mods.Add($"连续攻击x{multiHits}");
-        if (stab > 1) mods.Add($"本系x{stab}");
-        if (weatherMult != 1) mods.Add($"天气x{weatherMult}");
-        if (terrainMult != 1) mods.Add($"场地x{terrainMult}");
-        if (abilityMult != 1) mods.Add($"特性x{abilityMult}");
-        if (req.Crit) mods.Add("会心x1.5");
-        if (eff != 1) mods.Add($"相性x{eff}");
-
-        return new
-        {
-            move = moveName, moveType = moveTypeZh, category, power, accuracy,
-            attacker = req.AttackerNo, attackerName = A.Name, defender = req.DefenderNo, defenderName = Df.Name,
-            defenderTypes = Df.Types, level = req.Level, defenderLevel = req.DefenderLevel,
-            stab, effectiveness = eff,
-            effectivenessText = eff switch { 0 => "无效", <= 0.5 => "被抵抗", < 1 => "效果不好", 1 => "正常", < 2 => "效果拔群", _ => "效果绝佳" },
-            mods,
-            defenderMaxHp = dhp,
-            atkUsed = Math.Round(Att, 1), defUsed = Math.Round(Dfd, 1),
-            minDamage = damages.Min(), maxDamage = damages.Max(), damages,
-            hpPercentMin = Math.Round(damages.Min() / dhp * 100, 1),
-            hpPercentMax = Math.Round(damages.Max() / dhp * 100, 1),
-            guaranteedKo = damages.Min() >= dhp, possibleKo = damages.Max() >= dhp
+            "物理" => MoveCategory.Physical,
+            "特殊" => MoveCategory.Special,
+            _ => MoveCategory.Status
         };
+        if (category == MoveCategory.Status) return null;
+        var spec = new MoveSpec
+        {
+            No = req.MoveNo,
+            Name = move.Name,
+            Type = move.TypeZh,
+            CategoryText = move.Category,
+            Category = category,
+            Power = move.Power,
+            Accuracy = move.Accuracy
+        };
+        return DamageEngine.Calculate(attacker, defender, spec, new BattleContext
+        {
+            Weather = req.Weather,
+            Terrain = req.Terrain,
+            Crit = req.Crit
+        });
     }
 
-    /// <summary>SP → 公式槽位贡献：clamp 0..32 后 ×2（32 SP ≡ 主系列 252 努力值）。</summary>
-    static int SpQ(Dictionary<string, int>? sp, string stat)
-        => sp != null && sp.TryGetValue(stat, out var v) ? Math.Clamp(v, 0, 32) * 2 : 0;
-
-    static bool critFlag; // 暂不实现道具会心
-
-    static double Boost(int n) => n >= 0 ? (2.0 + n) / 2 : 2.0 / (2 - n);
-    static double NatureBoost(string? n, string stat)
+    private static Combatant FromRow(
+        PokeRow row, int no, int level, Dictionary<string, int>? sp, string? nature,
+        string? ability, string? item, int atkBoost, int spaBoost, bool burned, int hpPercent)
     {
-        if (string.IsNullOrEmpty(n)) return 1.0;
-        var table = new Dictionary<string, (string up, string down)>
+        return new Combatant
         {
-            ["adamant"] = ("attack","spa"), ["modest"] = ("spa","attack"),
-            ["jolly"] = ("speed","spa"), ["timid"] = ("speed","attack"),
-            ["bold"] = ("defense","attack"), ["impish"] = ("defense","spa"),
-            ["calm"] = ("spd","attack"), ["careful"] = ("spd","spa"),
-            ["naive"] = ("speed","spd"), ["hasty"] = ("speed","def"),
-        };
-        if (table.TryGetValue(n, out var t))
-        {
-            if (t.up == stat) return 1.1;
-            if (t.down == stat) return 0.9;
-        }
-        return 1.0;
-    }
-    static double ItemBoost(string? item, string stat, ref bool crit)
-    {
-        if (string.IsNullOrEmpty(item)) return 1.0;
-        return item switch
-        {
-            "choice-band" when stat == "attack" => 1.5,
-            "choice-specs" when stat == "spa" => 1.5,
-            "life-orb" => 1.3,
-            "expert-belt" => 1.2,
-            "muscle-band" when stat == "attack" => 1.1,
-            "wise-glasses" when stat == "spa" => 1.1,
-            _ => 1.0
-        };
-    }
-    static double AbilityBoost(string? ab, string moveType, string? weather, string category)
-    {
-        if (string.IsNullOrEmpty(ab)) return 1.0;
-        return ab switch
-        {
-            "adaptability" => 1.33, // 本系2倍(等效1.33额外)
-            "blaze" when moveType == "火" => 1.5,
-            "overgrow" when moveType == "草" => 1.5,
-            "torrent" when moveType == "水" => 1.5,
-            "swarm" when moveType == "虫" => 1.5,
-            "solar-power" when weather == "sun" && moveType == "火" => 1.5,
-            "guts" when category == "物理" => 1.5,
-            "huge-power" or "pure-power" => 2.0,
-            "tinted-lens" => 1.5,
-            _ => 1.0
-        };
-    }
-    static double WeatherBoost(string? w, string moveType)
-    {
-        return (w, moveType) switch
-        {
-            ("sun", "火") => 1.5, ("rain", "水") => 1.5,
-            ("sun", "水") => 0.5, ("rain", "火") => 0.5,
-            ("hail", "冰") => 1.5, ("sand", "岩石") => 1.5,
-            _ => 1.0
-        };
-    }
-    static double TerrainBoost(string? t, string moveType)
-    {
-        return (t, moveType) switch
-        {
-            ("electric", "电") => 1.3, ("grassy", "草") => 1.3,
-            ("psychic", "超能力") => 1.3, ("misty", "龙") => 0.5,
-            _ => 1.0
+            No = no,
+            Name = row.Name,
+            Types = row.Types.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            Level = Math.Clamp(level, 1, 100),
+            BaseHp = row.Hp,
+            BaseAtk = row.Atk,
+            BaseDef = row.Def,
+            BaseSpa = row.Spa,
+            BaseSpd = row.Spd,
+            BaseSpe = row.Spe,
+            Sp = CombatDataService.NormalizeSp(sp),
+            Nature = nature,
+            Ability = ability,
+            Item = item,
+            AtkBoost = atkBoost,
+            SpaBoost = spaBoost,
+            Burned = burned,
+            HpPercent = Math.Clamp(hpPercent, 1, 100)
         };
     }
 
@@ -327,20 +255,28 @@ public class BattleController : ControllerBase
         var blocks = System.Text.RegularExpressions.Regex.Split(req.Text, @"\n\s*\n");
         foreach (var block in blocks)
         {
-            var lines = block.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToArray();
+            var lines = block.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim().Replace("\r", "")).ToArray();
             if (lines.Length == 0) continue;
             var nameLine = lines[0].TrimEnd();
-            string? item = null, ability = null; int level = 100; string? tera = null;
+            string? item = null, ability = null; int level = 50; string? tera = null;
             var moves = new List<string>();
+            var atIndex = nameLine.IndexOf('@');
+            if (atIndex >= 0)
+            {
+                item = nameLine[(atIndex + 1)..].Trim();
+                nameLine = nameLine[..atIndex].Trim();
+            }
             foreach (var ln in lines.Skip(1))
             {
                 if (ln.StartsWith("Item:", StringComparison.OrdinalIgnoreCase)) item = ln[5..].Trim();
                 else if (ln.StartsWith("Ability:", StringComparison.OrdinalIgnoreCase)) ability = ln[8..].Trim();
-                else if (ln.StartsWith("Level:", StringComparison.OrdinalIgnoreCase)) int.TryParse(ln[6..].Trim(), out level);
+                else if (ln.StartsWith("Level:", StringComparison.OrdinalIgnoreCase) && int.TryParse(ln[6..].Trim(), out var parsedLevel))
+                    level = Math.Clamp(parsedLevel, 1, 100);
                 else if (ln.StartsWith("Tera Type:", StringComparison.OrdinalIgnoreCase)) tera = ln[10..].Trim();
                 else if (ln.StartsWith("- ")) moves.Add(ln[2..].Trim());
             }
-            var pname = nameLine.Split('@')[0].Trim().TrimEnd(')');
+            var pname = nameLine.Trim().TrimEnd(')');
             // 按英文名或中文名匹配
             int no = 0; string? zh = null;
             using (var cmd = conn.CreateCommand())
@@ -350,8 +286,33 @@ public class BattleController : ControllerBase
                 using var r = cmd.ExecuteReader();
                 if (r.Read()) { no = r.GetInt32(0); zh = r.GetString(1); }
             }
-            if (no == 0) { errors.Add($"未识别: {pname}"); continue; }
-            team.Add(new { no, nameZh = zh, nameEn = pname, item, ability, tera, level, moves });
+            if (no == 0) { errors.Add($"未识别宝可梦: {pname}"); continue; }
+            var moveItems = new List<object>();
+            foreach (var moveName in moves)
+            {
+                var resolved = _reference.Moves.Resolve(moveName);
+                if (resolved != null)
+                    moveItems.Add(new { no = resolved.No, name = resolved.NameZh });
+                else
+                    errors.Add($"未识别招式: {moveName}");
+            }
+            var itemRef = string.IsNullOrWhiteSpace(item) ? null : _reference.Items.Resolve(item);
+            var abilityRef = string.IsNullOrWhiteSpace(ability) ? null : _reference.Abilities.Get(ability);
+            team.Add(new
+            {
+                no,
+                nameZh = zh,
+                nameEn = pname,
+                item = itemRef?.NameZh ?? item,
+                itemEn = itemRef == null ? null : item,
+                ability = abilityRef?.NameZh ?? ability,
+                abilityEn = abilityRef == null ? null : ability,
+                tera = TypeChart.ToZh(tera ?? "") ?? tera,
+                teraEn = TypeChart.ToZh(tera ?? "") == null ? null : tera,
+                level,
+                moves,
+                moveItems
+            });
         }
         return Ok(new { team, parsed = team.Count, errors });
     }
@@ -364,8 +325,8 @@ public class BattleController : ControllerBase
         _scarf = new HashSet<string>();
         try
         {
-            var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "scarf.json");
-            if (System.IO.File.Exists(path))
+            var path = RuntimePaths.CacheFile("home", "scarf.json");
+            if (path != null)
                 foreach (var kv in JsonSerializer.Deserialize<Dictionary<string, double>>(System.IO.File.ReadAllText(path))!)
                     _scarf.Add(kv.Key);
         }
@@ -380,8 +341,8 @@ public class BattleController : ControllerBase
         _slow = new HashSet<string>();
         try
         {
-            var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "slow.json");
-            if (System.IO.File.Exists(path))
+            var path = RuntimePaths.CacheFile("home", "slow.json");
+            if (path != null)
                 foreach (var kv in JsonSerializer.Deserialize<Dictionary<string, double>>(System.IO.File.ReadAllText(path))!)
                     _slow.Add(kv.Key);
         }
@@ -390,24 +351,11 @@ public class BattleController : ControllerBase
     }
 
 
-    static double MultiHitHits(string move)
-    {
-        var m = move ?? "";
-        string[] twoFive = { "飞弹针", "子弹机关枪", "种子机关枪", "岩石爆击", "骨棒乱舞", "尾镖", "连击", "双击", "冰锥", "龙箭", "针刺射击", "pin missile", "bullet seed", "rock blast", "bone rush", "tail slap", "double slap", "fury swipes", "fury attack", "icicle spear", "scale shot", "water shuriken" };
-        if (twoFive.Contains(m)) return 3.17;
-        string[] twoHit = { "双翼", "二连踢", "二连击", "双重劈", "dual wingbeat", "double kick", "double hit" };
-        if (twoHit.Contains(m)) return 2;
-        string[] threeHit = { "三旋击", "三连踢", "triple axel", "triple kick" };
-        if (threeHit.Contains(m)) return 3;
-        if (m == "亿万冲击" || m == "population bomb") return 10;
-        return 1;
-    }
-
     // ---------- 特性表 ----------
     [HttpGet("abilities")]
     public IActionResult Abilities()
     {
-        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokemonDex", "data", "ability_list.json");
+        var path = Path.Combine(RuntimePaths.DataRoot(), "ability_list.json");
         if (!System.IO.File.Exists(path)) return Ok(new { items = Array.Empty<object>(), source = path });
         var arr = JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement;
         var items = new List<object>();
@@ -515,17 +463,23 @@ public class BattleController : ControllerBase
     [HttpGet("home-rank")]
     public IActionResult HomeRank([FromQuery] int season = 41, [FromQuery] int rule = 1)
     {
-        var cache = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", season == 0 ? "rank_champions.json" : $"rank_S{season}R{rule}.json");
-        if (!System.IO.File.Exists(cache))
+        var cacheName = season == 0 ? "rank_champions.json" : $"rank_S{season}R{rule}.json";
+        var cache = RuntimePaths.CacheFile("home", cacheName);
+        if (cache == null)
         {
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo("python3", $"D:\\AgentPrograms\\PokemonData\\tools\\home_rank.py {season} {rule}")
-                { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-                System.Diagnostics.Process.Start(psi)!.WaitForExit(120000);
+                var script = RuntimePaths.RepoFile("tools", "home_rank.py");
+                if (script != null)
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo("python", $"\"{script}\" {season} {rule}")
+                    { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+                    System.Diagnostics.Process.Start(psi)!.WaitForExit(120000);
+                    cache = RuntimePaths.CacheFile("home", cacheName);
+                }
             }
             catch { }
-            if (!System.IO.File.Exists(cache)) return Ok(new { items = Array.Empty<object>(), note = "抓取失败" });
+            if (cache == null) return Ok(new { items = Array.Empty<object>(), note = "抓取失败" });
         }
         var list = JsonSerializer.Deserialize<List<JsonElement>>(System.IO.File.ReadAllText(cache));
         using var conn = PokedexConn.Open();
@@ -568,7 +522,8 @@ public class BattleController : ControllerBase
         _champ = new HashSet<int>();
         try
         {
-            var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "champions.json");
+            var path = RuntimePaths.CacheFile("champions.json");
+            if (path == null) return _champ;
             var j = JsonSerializer.Deserialize<JsonElement>(System.IO.File.ReadAllText(path));
             foreach (var n in j.GetProperty("nos").EnumerateArray()) _champ.Add(n.GetInt32());
         }
@@ -579,8 +534,8 @@ public class BattleController : ControllerBase
     [HttpGet("usage")]
     public IActionResult Usage([FromQuery] int no, [FromQuery] int form = 0)
     {
-        var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "usage_41_1.json");
-        if (!System.IO.File.Exists(path)) return Ok(new { found = false });
+        var path = RuntimePaths.CacheFile("home", "usage_41_1.json");
+        if (path == null) return Ok(new { found = false });
         var all = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(System.IO.File.ReadAllText(path));
         if (all!.TryGetValue($"{no}-{form}", out var e))
             return Ok(new { found = true, data = e });
@@ -596,8 +551,8 @@ public class BattleController : ControllerBase
     [HttpGet("opgg-rank")]
     public IActionResult OpggRank([FromQuery] string? format = "single")
     {
-        var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", format == "single" ? "opgg_tier_single.json" : "opgg_tier.json");
-        if (!System.IO.File.Exists(path)) return Ok(new { items = Array.Empty<object>(), note = "先运行 build_opgg_tier.py" });
+        var path = RuntimePaths.CacheFile("home", format == "single" ? "opgg_tier_single.json" : "opgg_tier.json");
+        if (path == null) return Ok(new { items = Array.Empty<object>(), note = "先运行 build_opgg_tier.py" });
         var arr = JsonSerializer.Deserialize<List<JsonElement>>(System.IO.File.ReadAllText(path));
         using var conn = PokedexConn.Open();
         var items = new List<object>();
@@ -620,15 +575,21 @@ public class BattleController : ControllerBase
     [HttpPost("refresh")]
     public IActionResult Refresh()
     {
-        var tools = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools");
+        var tools = RuntimePaths.RepoDir("tools");
         var log = new List<string>();
+        if (tools == null)
+        {
+            log.Add("tools 目录不存在：刷新需要仓库内的抓取脚本");
+            return Ok(new { ok = false, log });
+        }
+        var workingDir = Path.GetDirectoryName(tools) ?? tools;
         // python 步骤
         foreach (var s in new[] { "build_opgg_tier.py", "build_opgg_usage.py", "rekey_opgg.py", "translate_items.py", "build_clab.py" })
         {
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo("python3", $"\"{Path.Combine(tools, s)}\"")
-                { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                var psi = new System.Diagnostics.ProcessStartInfo("python", $"\"{Path.Combine(tools, s)}\"")
+                { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = workingDir };
                 var pr = System.Diagnostics.Process.Start(psi)!;
                 if (!pr.WaitForExit(600000)) pr.Kill();
                 log.Add($"{s}: exit {pr.ExitCode}");
@@ -639,7 +600,7 @@ public class BattleController : ControllerBase
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo("node", $"\"{Path.Combine(tools, "capture3.js")}\"")
-            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = false, WorkingDirectory = "D:\\AgentPrograms\\PokemonData" };
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = false, WorkingDirectory = workingDir };
             var pr = System.Diagnostics.Process.Start(psi)!;
             if (!pr.WaitForExit(300000)) pr.Kill();
             log.Add($"capture3.js(双打): exit {pr.ExitCode}");
@@ -647,8 +608,8 @@ public class BattleController : ControllerBase
         catch (Exception ex) { log.Add($"capture3.js: {ex.Message}"); }
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("python3", $"\"{Path.Combine(tools, "parse_dbl2.py")}\"")
-            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            var psi = new System.Diagnostics.ProcessStartInfo("python", $"\"{Path.Combine(tools, "parse_dbl2.py")}\"")
+            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = workingDir };
             System.Diagnostics.Process.Start(psi)!.WaitForExit(300000);
             log.Add("parse_dbl2.py: ok");
         }
@@ -658,14 +619,14 @@ public class BattleController : ControllerBase
     [HttpGet("opgg-usage")]
     public IActionResult OpggUsage([FromQuery] int no)
     {
-        var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "opgg_usage_by_no.json");
-        if (!System.IO.File.Exists(path)) return Ok(new { found = false });
+        var path = RuntimePaths.CacheFile("home", "opgg_usage_by_no.json");
+        if (path == null) return Ok(new { found = false });
         var all = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(System.IO.File.ReadAllText(path));
         if (all!.TryGetValue(no.ToString(), out var e))
         {
             var obj = new Dictionary<string, JsonElement>(JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(e.ToString())!);
-            var home = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "usage_41_1.json");
-            if (System.IO.File.Exists(home))
+            var home = RuntimePaths.CacheFile("home", "usage_41_1.json");
+            if (home != null)
             {
                 var ha = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(System.IO.File.ReadAllText(home));
                 if (ha != null && ha.TryGetValue(no + "-0", out var he) && he.TryGetProperty("teamZh", out var tz))
@@ -679,8 +640,8 @@ public class BattleController : ControllerBase
     [HttpGet("opgg-double")]
     public IActionResult OpggDouble()
     {
-        var path = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "cache", "home", "opgg_double.json");
-        if (!System.IO.File.Exists(path)) return Ok(new { items = Array.Empty<object>(), note = "先运行 playwright 抓取双打榜" });
+        var path = RuntimePaths.CacheFile("home", "opgg_double.json");
+        if (path == null) return Ok(new { items = Array.Empty<object>(), note = "先运行 playwright 抓取双打榜" });
         var arr = JsonSerializer.Deserialize<List<JsonElement>>(System.IO.File.ReadAllText(path));
         return Ok(new { items = arr!.Select(e => new {
             rank = e.GetProperty("rank").GetInt32(),

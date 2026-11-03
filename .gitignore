@@ -16,15 +16,43 @@ pokemon-dataset-zh-main/
 
 # 依赖
 node_modules/
+.nuget-packages/
+.test-tmp/
 
-# 抓取/调试草稿脚本与大体积缓存（一次性产物）
+# 抓取/调试脚本默认忽略；保留发布脚本与运行必需的冠军环境快照
 tools/*
 !tools/publish.ps1
+!tools/cache/
+tools/cache/*
+!tools/cache/README.md
+!tools/cache/champions.json
+!tools/cache/clab/
+tools/cache/clab/*
+!tools/cache/clab/meta.json
+!tools/cache/clab/pokedex.json
+!tools/cache/home/
+tools/cache/home/*
+!tools/cache/home/opgg_double.json
+!tools/cache/home/opgg_rank.json
+!tools/cache/home/opgg_tier.json
+!tools/cache/home/opgg_tier_single.json
+!tools/cache/home/opgg_usage_by_no.json
+!tools/cache/home/rank_champions.json
+!tools/cache/home/rank_S41R0.json
+!tools/cache/home/rank_S41R1.json
+!tools/cache/home/scarf.json
+!tools/cache/home/slow.json
+!tools/cache/home/usage_41_1.json
 __pycache__/
 
 # Web 静态资源中的第三方计算器与图片副本（部署时生成）
 src/PokemonDex.Web/wwwroot/calc/
 src/PokemonDex.Web/wwwroot/img/
+# 前端构建产物由 npm run build 生成并托管到 wwwroot
+src/PokemonDex.Web/wwwroot/index.html
+src/PokemonDex.Web/wwwroot/assets/
+src/PokemonDex.Web/wwwroot/favicon.svg
+src/PokemonDex.Web/wwwroot/icons.svg
 
 # 本机 agent 会话数据
 .agent-teams/

@@ -8,12 +8,12 @@ using PokemonDex.Core.Models;
 
 namespace PokemonDex.Core.Data;
 
-public partial class DataImporter
+public class DataImporter
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
-    private static readonly Regex LeadingNumberRegex = NumberRegex();
-    private static readonly Regex DecimalRegex = DecimalNumberRegex();
+    private static readonly Regex LeadingNumberRegex = new(@"^\d+", RegexOptions.Compiled);
+    private static readonly Regex DecimalRegex = new(@"-?\d+(\.\d+)?", RegexOptions.Compiled);
 
     private readonly string _dataRoot;
     private readonly string _connectionString;
@@ -26,12 +26,6 @@ public partial class DataImporter
 
     public string DataRoot => _dataRoot;
     public string ConnectionString => _connectionString;
-
-    [GeneratedRegex(@"^\d+")]
-    private static partial Regex NumberRegex();
-
-    [GeneratedRegex(@"-?\d+(\.\d+)?")]
-    private static partial Regex DecimalNumberRegex();
 
     public bool IsDataAvailable() => PokedexPaths.IsValidDataRoot(_dataRoot);
 
