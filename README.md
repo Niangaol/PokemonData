@@ -220,4 +220,4 @@ node tests/e2e_chat_stream.cjs
 
 ## 许可
 
-应用代码仅供学习研究。宝可梦数据与图片版权归原权利人所有，数据源遵循其 MIT 协议。
+本仓库自有应用代码以 MITNC-1.0（MIT + NO CLAUDE License）发布，见 [LICENSE](LICENSE)。宝可梦数据与图片版权归原权利人所有，数据源 [42arch/pokemon-dataset-zh](https://github.com/42arch/pokemon-dataset-zh) 遵循其 MIT 协议。
